@@ -5,8 +5,8 @@ import * as THREE from 'three';
 import * as GFX from './gfx.js';
 import { Trails } from './trails.js';
 import { MeshBuf, addBuilding } from './buildings.js';
-import { guessRoof, joinParts } from './roofs.js';
-import { wallStyle, CODE, MIX } from './walls.js';
+import { guessRoof, joinParts, openPorches } from './roofs.js';
+import { wallStyle, roofColour, chimneys, stuccoState, CODE } from './walls.js';
 
 // asphalt as it looks in the aerial photo (fresh black, worn grey), kept dark enough for the lane paint to read
 const roadTone = e => { if (!(e.ac >= 0)) return 0; const f = v => Math.round(Math.min(120, Math.max(76, 52 + v * 0.42))); return f(e.ac >> 16) << 16 | f(e.ac >> 8 & 255) << 8 | f(e.ac & 255); };
@@ -29,7 +29,6 @@ const WALLS = {
   bld_t: [0x7f8c99, 0x9a9184],
   bld_vt: [0x6c7a88],
 };
-const HOUSE_ROOFS = [0x5b4a44, 0x3f4247, 0x6b3b32, 0x4a5560, 0x55504a, 0x2f3a45];
 export const SPECIAL = {
   gas: { color: 0xd9452b, label: 'GAS + WC', toilet: true, mm: 'FIX' },
   csv: { color: 0xc8102e, label: 'CSV DRIVE-THRU', toilet: false, mm: 'C' },
@@ -177,9 +176,9 @@ export class World {
     }
     this.main = comp.map(x => x === best ? 1 : 0);
     // segment hash
-    this.segHash = new Map();
+    this.segHash = new Map(); this.wide = 0; // wide: half the width of the widest road
     this.edges.forEach((e, ei) => {
-      const pad = e.w / 2 + 2;
+      const pad = e.w / 2 + 2; this.wide = Math.max(this.wide, e.w / 2);
       for (let si = 1; si < e.p.length; si++) {
         const [x1, z1] = e.p[si - 1], [x2, z2] = e.p[si];
         const cx0 = Math.floor((Math.min(x1, x2) - pad) / CELL), cx1 = Math.floor((Math.max(x1, x2) + pad) / CELL);
@@ -709,12 +708,12 @@ export class World {
     t.gtex = GFX.paintGround(this, x, z, t.d, this.touch ? 512 : 1024); t.gm = GFX.groundMaterial(this.groundTex, t.gtex, x * this.tileSize, z * this.tileSize, this.tileSize); return t.gm;
   }
   // true on a real driveway, parking lot or other pavement
-  paved(x, z) {
-    const T = this.tileSize, i = Math.floor(x / T), j = Math.floor(z / T), t = this.tiles.get(i + ',' + j); if (!t) return false;
-    if (t.d.pg) { const G = t.d.pg, u = Math.floor((x - G.x0) * G.n / G.S), v = Math.floor((z - G.z0) * G.n / G.S); return !!G.a[v * G.n + u]; } // live towns: grey in the aerial photo
-    if (!t.d.g) return false;
-    if (!t.pv) t.pv = t.d.g.filter(q => q[0] < 3 || q[0] === 5).map(q => { const r = q.slice(1).map(a => { const o = []; for (let k = 0; k < a.length; k += 2) o.push([a[k] / 10, a[k + 1] / 10]); return o; }), xs = r[0].map(p => p[0]), zs = r[0].map(p => p[1]); return { r, b: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)] }; });
-    const u = x - i * T, v = z - j * T; return t.pv.some(p => u > p.b[0] && u < p.b[2] && v > p.b[1] && v < p.b[3] && pip(p.r[0], u, v) && !p.r.slice(1).some(h => pip(h, u, v)));
+  paved(x, z, d0) { // d0: a tile that is still being built
+    const T = this.tileSize, i = Math.floor(x / T), j = Math.floor(z / T), d = d0 && d0.x === i && d0.z === j ? d0 : this.tiles.get(i + ',' + j)?.d; if (!d) return false;
+    if (d.pg) { const G = d.pg, u = Math.floor((x - G.x0) * G.n / G.S), v = Math.floor((z - G.z0) * G.n / G.S); return !!G.a[v * G.n + u]; } // live towns: grey in the aerial photo
+    if (!d.g) return false;
+    if (!d.pv) d.pv = d.g.filter(q => q[0] < 3 || q[0] === 5).map(q => { const r = q.slice(1).map(a => { const o = []; for (let k = 0; k < a.length; k += 2) o.push([a[k] / 10, a[k + 1] / 10]); return o; }), xs = r[0].map(p => p[0]), zs = r[0].map(p => p[1]); return { r, b: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)] }; });
+    const u = x - i * T, v = z - j * T; return d.pv.some(p => u > p.b[0] && u < p.b[2] && v > p.b[1] && v < p.b[3] && pip(p.r[0], u, v) && !p.r.slice(1).some(h => pip(h, u, v)));
   }
   // one streamed terrain cell (T x T m) at spacing st, indexed, with a skirt that hides LOD cracks
   // fine cells are split into 100-150 m sub-patches so the camera frustum culls what's behind the car
@@ -1038,31 +1037,43 @@ export class World {
     const B = new MeshBuf(), buildings = [], bushes = [], btri = (a, b, c, color) => B.tri(a, b, c, color), box = (x, z, w, dd, y0, y1, color, ang) => B.box(x, z, w, dd, y0, y1, color, ang);
     const wc = new THREE.Color(), rc = new THREE.Color(), hasPaint = !!d.g;
     const C_POST = new THREE.Color(0x3a3a3a), C_POLE = new THREE.Color(0x6b5038), C_LAMP = new THREE.Color(0x9aa0a6), C_BULB = new THREE.Color(0xfff2b0), C_SIGN = new THREE.Color(0x0f5c34);
-    const st = this.wallState((d.x + .5) * this.tileSize, (d.z + .5) * this.tileSize), plaster = (MIX[CODE[st]]?.[0][4] || 0) >= 25;
+    const st = this.wallState((d.x + .5) * this.tileSize, (d.z + .5) * this.tileSize), plaster = stuccoState(st), chim = chimneys(st, this.slope), pv = d.g || d.pg ? (x, z) => this.paved(x, z, d) : null; // pv: where the driveways are, once somebody knows
+    const mid = d.b.map(({ p }) => { let x = 0, z = 0, a = 0; p.forEach((q, i) => { const r = p[(i + 1) % p.length]; x += q[0]; z += q[1]; a += q[0] * r[1] - r[0] * q[1]; }); return [x / p.length, z / p.length, Math.abs(a / 2)]; });
     for (const b of d.b) {
       const pts = b.p, n = pts.length; if (n < 3) continue;
       let cx = 0, cz = 0; for (const p of pts) { cx += p[0]; cz += p[1]; } cx /= n; cz /= n;
       const rand = k => hash(Math.round(cx * 7 + cz * 13 + k * 101)), sp = b.s !== undefined ? this.specials[b.s] : null, pal = WALLS[b.c] || WALLS.bld_s;
       wc.setHex(sp ? SPECIAL[sp.k].color : pal[Math.floor(rand(0) * pal.length)]);
       const isHouse = (b.c.startsWith('house') || b.c === 'shed') && !sp, h = sp ? Math.max(b.h, 5) : b.h;
-      const gh = pts.map(p => this.h(p[0], p[1])), gmin = Math.min(...gh) - 1.5, G = Math.max(...gh) + 0.2; // sink into the slope, sit on its high side
+      const q = this.roadQuery(cx, cz, isHouse || !sp ? 60 : 90), far = Math.max(0, (q ? q.d : 60) - this.wide - SHOULDER - BLEND) ** 2, gy = (x, z) => (x - cx) ** 2 + (z - cz) ** 2 < far ? this.hRaw(x, z) : this.h(x, z); // ground height; no road bends the ground this close to the middle of the building
+      const gh = pts.map(p => gy(p[0], p[1])), gmin = Math.min(...gh) - 1.5, G = Math.max(...gh) + 0.2; // sink into the slope, sit on its high side
       // laser-measured buildings: b.w = one entry per wing [roof type, ridge direction, ridge offset, slope, eave elevation (m, same datum as the ground), outline when there is more than one wing]
       // (four-sided roofs: 10 to 24% of sloped roofs in 8 laser-measured places, so 15%)
       // others: b.wh = wall height (m) when known, and a likely roof
-      let parts = b.w && b.w[0][4] > G + 1.5 ? b.w.map(([t, a, o, s, y, p]) => ({ p: p || pts, t, a, o, s, y: Math.max(y, G + 1.9) })) : null;
-      if (!parts) { const y = G + (b.wh || (isHouse ? Math.max(b.c === 'shed' ? 2.1 : 2.6, h * 0.62) : h)); parts = isHouse ? guessRoof(pts, this.slope, b.c !== 'shed' && rand(303) < 0.15) : [{ p: pts, t: 'flat' }]; for (const q of parts) q.y = y; }
-      joinParts(parts); const top = Math.max(...parts.map(q => q.y)), pitched = parts.some(q => q.t !== 'flat');
-      rc.setHex(isHouse || pitched ? HOUSE_ROOFS[Math.floor(hash(Math.round(cx * 3 - cz)) * HOUSE_ROOFS.length)] : sp ? 0xd8d8d6 : 0x6f7073);
+      // a part of the outline that holds no building: 'deck' (eave elevation = height of the boards) or 'none'
+      // a 7th value: this part is the hipped end of the gable with that number
+      const W = b.w && b.w.filter(w => w[0] !== 'deck' && w[0] !== 'none'), low = isHouse && b.c !== 'shed' ? 2.1 : 1.9;
+      let parts = W && W.length && Math.max(...W.map(w => w[4])) > G + 1.5 ? W.map(([t, a, o, s, y, p]) => ({ p: p || pts, t, a, o, s, y: Math.max(y, (p ? Math.max(...p.map(c => gy(c[0], c[1]))) + 0.2 : G) + low) })) : null;
+      if (parts) W.forEach((w, i) => { if (w[6] >= 0) parts[i].hip = parts[W.indexOf(b.w[w[6]])]; });
+      const decks = parts && b.w.length > W.length ? b.w.filter(w => w[0] === 'deck').map(w => ({ p: w[5], y: w[4] })) : [];
+      if (!parts) { let t = b.wh || (isHouse ? Math.max(b.c === 'shed' ? 2.1 : 2.6, h * 0.62) : h); if (isHouse && b.c !== 'shed') t = t < 4.2 ? Math.min(3.2, Math.max(2.6, t)) : Math.max(5, t); const y = G + t; // guessed heights are off by a metre or so, but real eaves stand 2.6 to 3.2 m up for one storey and 5 m or more for two
+        parts = isHouse ? guessRoof(pts, this.slope, b.c !== 'shed' && rand(303) < 0.15) : [{ p: pts, t: 'flat' }]; for (const q of parts) q.y = y; }
+      if (isHouse && b.c !== 'shed') openPorches(parts, gy, rand); joinParts(parts); const top = Math.max(...parts.map(q => q.y)), pitched = parts.some(q => q.t !== 'flat');
+      rc.setHex(isHouse || pitched ? roofColour(st, this.slope, hash(Math.round(cx * 3 - cz))) : sp ? 0xd8d8d6 : 0x6f7073);
       if (b.rc >= 0) rc.setHex(GFX.paveTone(b.rc, 62)); // real roof colour from the aerial photo
       let style = isHouse && b.c !== 'shed' && st ? wallStyle(st, rand(301), rand(302), cx, cz) : null; // walls people build with in this state
       if (b.wc >= 0) style = { m: b.m ?? style?.m ?? 0, c: b.wc }; // the house's own measured colour, once we have it
-      const q = isHouse || !sp ? this.roadQuery(cx, cz, 60) : this.roadQuery(cx, cz, 90);
-      const ridge = addBuilding(B, { b, G, gmin, parts, style, warm: this.slope < 0.36, plaster, h: (x, z) => this.h(x, z), wc, rc, sp, isHouse, q, rand });
+      const o = { b, G, gmin, gh, drawn: !!this.livePacks, parts, decks, style, warm: this.slope < 0.36, plaster, chim, paved: pv, detached: isHouse && mid.some(([x, z, a]) => a > 32 && a < 95 && Math.abs(Math.hypot(x - cx, z - cz) - 14) < 10), h: gy, wc, rc, sp, isHouse, q, rand }, ridge = addBuilding(B, o);
       if (isHouse && b.c !== 'shed') {
         if (q && q.d > 6 && q.d < 55) {
           const nx = (cx - q.px) / q.d, nz = (cz - q.pz) / q.d, edgeOff = q.e.w / 2;
-          if (!hasPaint && !d.ph) ribbon([[q.px + nx * edgeOff, q.pz + nz * edgeOff], [cx, cz]], 0, 3, 0.035, 0x6e6e6e); // no surveyed driveways in live maps: draw a simple one
-          const mx = q.px + nx * (edgeOff + 0.9) - nz * 2.2, mz = q.pz + nz * (edgeOff + 0.9) + nx * 2.2, mh = this.h(mx, mz);
+          let side = 2.2; // the mailbox stands beside the driveway: metres along the road
+          if (o.drive) {
+            const [x, z, w, ex, ez] = o.drive, Q = this.roadQuery(ex, ez, 60) || q, r = Q.e.w / 2, start = [Q.px + (ex - Q.px) / (Q.d || 1) * r, Q.pz + (ez - Q.pz) / (Q.d || 1) * r], t = (start[1] - q.pz) * nx - (start[0] - q.px) * nz; side = t + (t > 0 ? -1 : 1) * (w / 2 + 0.8);
+            ribbon(Q.d > r + 2.5 ? [start, [ex, ez], [x, z]] : [start, [x, z]], 0, w, 0.035, this.slope >= 0.45 ? 0x6e6e6e : 0x9b978e); // no surveyed driveways in live maps: draw a simple one to the garage, or beside the house. Asphalt in the north, concrete elsewhere
+          }
+          else if (pv) side = [2.2, -2.2, 4.8, -4.8, 7.5].find(t => !pv(q.px + nx * (edgeOff + 0.9) - nz * t, q.pz + nz * (edgeOff + 0.9) + nx * t)) ?? 2.2;
+          const mx = q.px + nx * (edgeOff + 0.9) - nz * side, mz = q.pz + nz * (edgeOff + 0.9) + nx * side, mh = this.h(mx, mz);
           B.tube(mx, mz, 0.06, 0.06, mh - 0.3, mh + 1.0, C_POST, 5); box(mx, mz, 0.3, 0.5, mh + 1.0, mh + 1.32, wc.clone().multiplyScalar(0.6), Math.atan2(nx, nz)); // mailbox
         }
         for (let k = 0; k < 5; k++) { const i = Math.floor(rand(50 + k) * n), a = pts[i], c = pts[(i + 1) % n], t = 0.1 + rand(60 + k) * 0.25, x = a[0] + (c[0] - a[0]) * t, z = a[1] + (c[1] - a[1]) * t, l = Math.hypot(x - cx, z - cz) || 1; bushes.push([x + (x - cx) / l * 1.1, z + (z - cz) / l * 1.1, 0.45 + rand(70 + k) * 0.5]); }
@@ -1167,7 +1178,7 @@ export class World {
     const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), v3 = new THREE.Vector3(), s3 = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), tint = new THREE.Color(), trees = [];
     const inst = (geo, N, fill, kind) => { const im = new THREE.InstancedMesh(geo, this.treeMat, N); im.userData.shared = true; for (let i = 0; i < N; i++) { fill(i); m4.compose(v3, q4, s3); im.setMatrixAt(i, m4); im.setColorAt(i, tint); } im.castShadow = this.shadows; im.receiveShadow = false; if (this.shadows) GFX.lightShadow(im); if (kind) { im.userData.kind = kind; trees.push(im); } group.add(im); };
     if (bushes.length) inst(this.treeG.bush, bushes.length, i => { const [x, z, r] = bushes[i]; v3.set(x, this.h(x, z) - 0.05, z); s3.set(r, r, r); q4.setFromAxisAngle(up, x); tint.setHSL(0.27 + 0.05 * hash(i + Math.round(x)), 0.42, 0.17); });
-    if (B.P.length) { const bm = B.mesh(this.bldMat); bm.castShadow = bm.receiveShadow = this.shadows; group.add(bm); }
+    if (B.n) { const bm = B.mesh(this.bldMat); bm.castShadow = bm.receiveShadow = this.shadows; group.add(bm); }
     // trees: real positions and heights from the lidar canopy; some groves are mostly evergreen
     const tr = this.treesOf(d, d.x || 0, d.z || 0), sets = { oak: [], pine: [] }, nTree = Math.min(tr.length / 3, this.touch ? 170 : 420);
     for (let i = 0; i < nTree; i++) { const x = tr[i * 3], z = tr[i * 3 + 1]; { const q = this.trails.at(x, z); if (q && q.d < (q.t.k === 'hike' ? 0.4 : 1)) continue; } const grove = hash(Math.floor(x / 55) * 71 + Math.floor(z / 55) * 137); sets[hash(Math.round(x * 5 + z * 9)) < (this.warm ? 0 : grove < 0.22 ? 0.75 : 0.08) ? 'pine' : 'oak'].push(i); }
