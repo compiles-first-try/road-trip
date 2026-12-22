@@ -5,6 +5,7 @@
 
 // Colours, woods, lawns and pools: USDA NAIP aerial photos (USGS National Map), read by aerial.js while you drive.
 
+import { stateOf } from './receipt.js';
 import { trailsFromOSM } from './trails.js';
 import { sampleGrid } from './dem1m.js';
 import { LiveAerial } from './aerial-live.js';
@@ -33,11 +34,11 @@ export async function geocode(q, near) {
     // the destination prefers matches near the start (same town), but anything still matches
     const vb = near ? `&viewbox=${near.lon - 0.15},${near.lat + 0.12},${near.lon + 0.15},${near.lat - 0.12}` : '';
     const j = await getJSON('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=0' + vb + '&q=' + encodeURIComponent(q), { headers: { 'Accept-Language': 'en' } });
-    if (j.length) return { lat: +j[0].lat, lon: +j[0].lon, label: j[0].display_name.split(',').slice(0, 3).join(',') };
+    if (j.length) return { lat: +j[0].lat, lon: +j[0].lon, label: j[0].display_name.split(',').slice(0, 3).join(','), st: stateOf(j[0].display_name) };
   } catch (e) { console.warn('nominatim', e); }
   const p = await getJSON('https://photon.komoot.io/api/?limit=1&q=' + encodeURIComponent(q));
   const f = p.features && p.features[0]; if (!f) throw new Error(`Could not find "${q}"`);
-  const pr = f.properties; return { lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], label: [pr.name, pr.street, pr.city, pr.state].filter(Boolean).join(', ') };
+  const pr = f.properties; return { lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], label: [pr.name, pr.street, pr.city, pr.state].filter(Boolean).join(', '), st: stateOf(pr.state) };
 }
 
 // ---------- projection (same local equirectangular frame as the shipped map) ----------
@@ -281,7 +282,7 @@ export async function buildLive(fromQ, toQ, say = () => { }) {
   const nearestNode = ([x, z]) => { let bi = -1, bd = 1e18; nodes.forEach(([nx, nz], i) => { if (comp[i] !== best) return; const d = (nx - x) ** 2 + (nz - z) ** 2 + (street[i] ? 0 : 160000); if (d < bd) { bd = d; bi = i; } }); return bi; };
   const na = nearestNode(pa), nb = nearestNode(pb);
   const short = s => s.length > 48 ? s.slice(0, 46) + '…' : s;
-  const dest = [{ name: short(A.label), node: na, x: nodes[na][0], z: nodes[na][1] }, { name: short(B.label), node: nb, x: nodes[nb][0], z: nodes[nb][1] }];
+  const dest = [{ name: short(A.label), node: na, x: nodes[na][0], z: nodes[na][1], st: A.st }, { name: short(B.label), node: nb, x: nodes[nb][0], z: nodes[nb][1], st: B.st }];
   const xsN = nodes.map(q => q[0]), zsN = nodes.map(q => q[1]);
   const meta = { origin: [lon0, lat0], tile: TILE, pack: PACK, nodes, edges, specials, water, tiles: index, dest, live: true,
     bounds: [Math.min(...xsN), Math.min(...zsN), Math.max(...xsN), Math.max(...zsN)] };

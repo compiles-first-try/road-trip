@@ -6,6 +6,7 @@ import { Traffic, makeCarMesh, pointAhead, carCircles, loadCarModels, hasModel, 
 import { TRAIL_KIND } from './trails.js';
 import { Grass } from './grass.js';
 import { Lava, LAVA_HEAD } from './lava.js';
+import { Tally } from './receipt.js';
 import { Mirror } from './mirror.js';
 import { MAKERS } from './rides.js';
 import { Encounter } from './encounter.js';
@@ -108,11 +109,13 @@ const grass = new Grass(scene, world, { touch: TOUCH, shadows: SHADOWS });
 const traffic = new Traffic(scene, world, game);
 const encounter = new Encounter(game);
 const lava = new Lava(scene, world);
+const tally = new Tally(() => profile); // what goes on the trip receipt
 function brawl(c) {
   if (S.mode !== 'drive') return;
   S.mode = 'fight'; P.speed = 0; P.vx = P.vz = 0; kidSay('rage');
   encounter.start('fight', c.name, res => {
     S.mode = 'drive';
+    if (res === 'understood' || res === 'win') tally.add('wins'); else if (res !== 'escape') tally.add('losses');
     if (res === 'understood') { traffic.remove(c); addMoney(20); toast(`The ${c.name} backs off. "Been there, buddy." He even tossed you napkins. +$20`, 'good'); kidSay('poopwin'); return; }
     if (res === 'escape') { c.closeT = -4; toast('You floored it! He is still coming…', 'warn'); P.speed = 8; return; }
     traffic.remove(c);
@@ -287,7 +290,7 @@ let kidTimer = 0;
 function kidSay(kind) { const l = KIDS[kind]; const el = $('kidsay'); el.textContent = (Math.random() < .5 ? 'Mia: ' : 'Leo: ') + l[Math.floor(Math.random() * l.length)]; el.style.display = 'block'; kidTimer = 4; }
 function addMoney(n) { profile.money += n; S.earned += n; saveProfile(); }
 function nearMiss(c) {
-  S.combo = S.comboT > 0 ? S.combo + 1 : 1; S.comboT = 4; S.miss++;
+  S.combo = S.comboT > 0 ? S.combo + 1 : 1; S.comboT = 4; S.miss++; tally.add('close');
   const pay = 8 * S.combo * (S.cheerT > 0 ? 2 : 1); addMoney(pay); toast(`Close call! +$${pay}${S.combo > 1 ? ' (x' + S.combo + ' combo)' : ''}`, 'good'); if (Math.random() < .3) kidSay('miss');
 }
 function coneHit() { sfx('cone'); if (Math.random() < .3) toast('Cone bowling! Strike!', 'warn'); }
@@ -412,6 +415,7 @@ async function startTrip(a, b) {
   stopLava(); Object.assign(S, { run: (S.run || 0) + 1, off: 0, lavaT: 60 + Math.random() * 60, free: false, urgeOn: true, t: 0, urge: 15, rateMult: 1, phase: 'trip', fiberT: 0, stopT: 0, coffeeT: 0, checkT: 0, smokeT: 0, breakT: 100 + Math.random() * 40, waterT: 0, earned: 0, miss: 0, combo: 0, warned40: false, accident: false });
   Object.assign(P, { engine: 100, tires: 100, body: 100, speed: 0, vx: 0, vz: 0 });
   traffic.clear(); for (const c of cash) scene.remove(c); cash = []; resetClocks();
+  tally.reset(); tally.add('trips'); tally.state(world.dest[a].st || (LIVE ? '' : 'Connecticut')); saveProfile();
   buildPlayer();
   // place car at A facing along the first route edge
   P.x = A.x; P.z = A.z;
@@ -438,6 +442,7 @@ async function startFree(street, urgeOn, car) {
   stopLava(); Object.assign(S, { run: (S.run || 0) + 1, off: 0, t: 0, urge: 10, urgeRate: urgeOn ? 0.16 : 0, urgeOn, rateMult: 1, phase: 'trip', free: true, fiberT: 0, stopT: 0, coffeeT: 0, checkT: 0, smokeT: 0, breakT: 60 + Math.random() * 40, waterT: 0, earned: 0, miss: 0, combo: 0, warned40: false, accident: false, route: null, goal: null, toiletTarget: null });
   Object.assign(P, { engine: 100, tires: 100, body: 100, speed: 0, vx: 0, vz: 0, x: p.x - p.dz * off, z: p.z + p.dx * off, ang: Math.atan2(p.dx, p.dz) });
   traffic.clear(); for (const c of cash) scene.remove(c); cash = []; resetClocks(); drawRoute();
+  tally.reset(); tally.state(world.dest[0].st || (LIVE ? '' : 'Connecticut'));
   buildPlayer(); world.update(P.x, P.z, P.x, P.z);
   $('menu').style.display = 'none'; S.mode = 'drive'; 
   toast(`${tw ? tw.n : e.n}. ${TOUCH ? 'Tap the map' : 'Press M'} to zoom it out.`, 'good');
@@ -460,6 +465,7 @@ function shopHTML(sp) {
   if (kind === 'bike') for (const c of ['ebike', 'kart']) h += `<div class="item"><div><b>${esc(CARS[c].name)}</b><small>Top ${Math.round(CARS[c].max * MPH)} mph · ${esc(CARS[c].note)}</small></div>${profile.car === c && !S.ride ? '<span>Driving</span>' : profile.owned.includes(c) ? `<button class="alt" data-use="${c}">Switch</button>` : `<button data-car="${c}" ${profile.money < CARS[c].price ? 'disabled' : ''}>$${CARS[c].price}</button>`}</div>`;
   return h + `</div><button class="alt" data-a="close">Back to driving</button>`;
 }
+const visit = sp => { tally.stop(sp); saveProfile(); openShop(sp); };
 function openShop(sp) {
   openModal(shopHTML(sp), () => {
     $('modalcard').onclick = e => {
@@ -467,7 +473,7 @@ function openShop(sp) {
       if (b.dataset.a === 'close') return closeModal();
       if (b.dataset.a === 'toilet') return useToilet(sp);
       if (b.dataset.a === 'garage') return openGarage(sp);
-      if (b.dataset.a === 'repair') { const cost = Math.ceil((300 - P.engine - P.tires - P.body) / 10); profile.money -= cost; P.engine = P.tires = P.body = 100; S.smokeT = 0; S.checkT = 0; saveProfile(); sfx('ding'); toast('Good as new!', 'good'); return openShop(sp); }
+      if (b.dataset.a === 'repair') { const cost = Math.ceil((300 - P.engine - P.tires - P.body) / 10); profile.money -= cost; P.engine = P.tires = P.body = 100; S.smokeT = 0; S.checkT = 0; tally.add('repairs'); saveProfile(); sfx('ding'); toast('Good as new!', 'good'); return openShop(sp); }
       if (b.dataset.car || b.dataset.use) { const k = b.dataset.car || b.dataset.use; if (b.dataset.car) { if (profile.money < CARS[k].price) return; profile.money -= CARS[k].price; profile.owned.push(k); toast(`New ride: ${CARS[k].name}!`, 'good'); } profile.car = k; S.ride = null; buildPlayer();  saveProfile(); return openShop(sp); }
       if (b.dataset.buy) {
         const k = b.dataset.buy, it = ITEMS[k]; if (profile.money < it.price) return; profile.money -= it.price; sfx('ding');
@@ -507,35 +513,38 @@ function useToilet(sp) {
   let t = 0; const iv = setInterval(() => {
     t += 0.1; S.t += 0.1; const el = $('tbar'); if (el) el.style.width = (t / 4 * 100) + '%';
     if (t >= 4) {
-      clearInterval(iv); S.urge = 0; S.rateMult *= 0.55; closeModal(); toast('Ahhh. Back on the road!', 'good'); kidSay('toilet');
+      clearInterval(iv); tally.add('toilets'); saveProfile(); S.urge = 0; S.rateMult *= 0.55; closeModal(); toast('Ahhh. Back on the road!', 'good'); kidSay('toilet');
       if (S.phase === 'brown') backToTrip();
     }
   }, 100);
 }
+const receipt = () => tally.html({ from: S.free ? '' : world.dest[S.A].name, to: S.free ? '' : world.dest[S.B].name, earned: S.earned, free: S.free });
+function showReceipt() { saveProfile(); openModal(`${receipt()}<div class="endrow"><button data-a="b">Back</button></div>`, () => { $('modalcard').onclick = e => { if (e.target.closest('button')) pause(); }; }); S.paused = true; }
 function endTrip(win) {
-  stopLava(); S.mode = 'end';
+  stopLava(); S.mode = 'end'; if (win) { tally.add('finished'); tally.state(world.dest[S.B].st); } saveProfile();
   const par = S.par;
   let h;
   if (win) {
     const T = tripTime(), stars = T <= par * 0.8 ? 3 : T <= par ? 2 : 1, bonus = 60 * stars;
     addMoney(bonus);
-    const key = S.A + '-' + S.B, best = profile.best[key]; if (!best || T < best) profile.best[key] = T; saveProfile();
+    const key = (LIVE ? `${LIVE.from}>${LIVE.to} ` : '') + S.A + '-' + S.B, best = profile.best[key]; if (!best || T < best) profile.best[key] = T; saveProfile();
     h = `<h2>${S.accident ? 'Made it… eventually' : 'You made it!'}</h2><p>${esc(world.dest[S.B].name)}. ${S.accident ? 'Nobody will ever talk about this.' : 'Clean pants. Happy kids.'}</p>
       <div class="stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div>
-      <div class="keys"><b>Time</b><span class="big">${fmtT(T)}</span><b>Target</b><span>${fmtT(par)} or less for 2 stars, ${fmtT(par * 0.8)} for 3</span><b>Best</b><span>${fmtT(profile.best[key])}</span><b>Cash earned</b><span>$${S.earned} (incl. $${bonus} finish bonus)</span><b>Close calls</b><span>${S.miss}</span></div>`;
+      <div class="keys"><b>Time</b><span class="big">${fmtT(T)}</span><b>Target</b><span>${fmtT(par)} or less for 2 stars, ${fmtT(par * 0.8)} for 3</span><b>Best</b><span>${fmtT(profile.best[key])}</span><b>Bonus</b><span>$${bonus} for finishing</span></div>`;
   } else {
     h = `<h2>Code Brown</h2><p>You didn't make it to a toilet. The kids are fine (they're immune). The minivan… needs a deep clean. <br><b>Upside:</b> if an angry driver wants to fight you now, ${TOUCH ? 'tap' : 'press <b>L</b> or click'} 💩 to stink-bomb him until he backs off.</p>`;
   }
-  openModal(h + `<div style="display:flex;gap:10px;flex-wrap:wrap">${win ? '' : '<button data-a="keep">Keep driving in shame</button>'}<button data-a="again" ${win ? '' : 'class="alt"'}>New trip</button></div>`, () => {
+  openModal(`<div class="endcols"><div>${h}</div>${receipt()}</div><div class="endrow"><button data-a="rerun">Drive it again</button>${win ? '' : '<button data-a="keep" class="alt">Keep driving in shame</button>'}<button data-a="again" class="alt">New trip</button></div>`, () => {
     $('modalcard').onclick = e => {
       const b = e.target.closest('button'); if (!b) return;
       if (b.dataset.a === 'keep') { S.accident = true; S.urge = 0; S.rateMult = 0.4; $('modal').style.display = 'none'; S.mode = 'drive'; if (S.phase === 'brown') backToTrip(); }
+      if (b.dataset.a === 'rerun') { b.disabled = true; $('modal').style.display = 'none'; startTrip(S.A, S.B); return; }
       if (b.dataset.a === 'again') { $('modal').style.display = 'none'; refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu'; }
     };
   }, true);
 }
 const toggleMirror = () => { profile.mirror = profile.mirror === false; mirror.dirty = true; saveProfile(); }, mirrorLabel = () => 'Mirror: ' + (profile.mirror === false ? 'off' : 'on');
-function pause() { openModal(`<h2>Paused</h2><p>Urge is paused too. Lucky.</p><button data-a="r">Resume</button> <button class="alt" data-a="m">🪞 ${mirrorLabel()}</button> ${S.free && !lava.on ? '<button class="alt" data-a="l">🌋 Floor is lava</button> ' : ''}<button class="alt" data-a="q">Quit trip</button>`, () => { $('modalcard').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.a === 'm') { toggleMirror(); b.textContent = '🪞 ' + mirrorLabel(); return; } if (b.dataset.a === 'l') { closeModal(); callLava(true); return; } if (b.dataset.a === 'r') closeModal(); else { stopLava(); $('modal').style.display = 'none'; refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu'; } }; }); S.paused = true; }
+function pause() { openModal(`<h2>Paused</h2><p>Urge is paused too. Lucky.</p><button data-a="r">Resume</button> <button class="alt" data-a="m">🪞 ${mirrorLabel()}</button> ${S.free && !lava.on ? '<button class="alt" data-a="l">🌋 Floor is lava</button> ' : ''}<button class="alt" data-a="t">🧾 Receipt</button> <button class="alt" data-a="q">Quit trip</button>`, () => { $('modalcard').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.a === 'm') { toggleMirror(); b.textContent = '🪞 ' + mirrorLabel(); return; } if (b.dataset.a === 't') return showReceipt(); if (b.dataset.a === 'l') { closeModal(); callLava(true); return; } if (b.dataset.a === 'r') closeModal(); else { stopLava(); saveProfile(); $('modal').style.display = 'none'; refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu'; } }; }); S.paused = true; }
 
 // ---------------- input ----------------
 addEventListener('keydown', e => {
@@ -552,7 +561,7 @@ addEventListener('keydown', e => {
     if (k === 'x') refuseLava();
     if (k === 'l' && S.free) callLava(true);
     if (k === 'n') { S.mute = !S.mute; toast(S.mute ? 'Sound off' : 'Sound on'); }
-    if (k === 'e' && nearSpecial) { P.speed = 0; P.vx = P.vz = 0; openShop(nearSpecial); }
+    if (k === 'e' && nearSpecial) { P.speed = 0; P.vx = P.vz = 0; visit(nearSpecial); }
     if (k === 'r') resetToRoad(0);
     if (k === 'p' || k === 'escape') pause();
     if (['1', '2', '3', '4', '5'].includes(k)) useItem(['mints', 'fiber', 'stopit', 'tape', 'pie'][+k - 1]);
@@ -562,7 +571,7 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
 // if the game loses focus while a key is held (alt-tab, clicking outside the game), the key-up never arrives: let go of everything
 const releaseAll = () => { for (const k in keys) keys[k] = false; };
-addEventListener('blur', releaseAll); document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
+addEventListener('blur', releaseAll); document.addEventListener('visibilitychange', () => { if (document.hidden) { releaseAll(); saveProfile(); } }); addEventListener('pagehide', saveProfile);
 // ---------------- touch controls (phones/tablets) ----------------
 const HOLD = { left: 'arrowleft', right: 'arrowright', gas: 'arrowup', brake: 'arrowdown', fix: 'f', drift: ' ' };
 const TAP = { honk: 'h', repair: 'g', hold: 'b', i1: '1', i2: '2', i3: '3', i4: '4', i5: '5', reset: 'r', pause: 'p' };
@@ -585,14 +594,14 @@ function goFullscreen() {
   try { const p = rq && rq.call(el, { navigationUI: 'hide' }); if (p && p.then) p.then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => { })).catch(() => { }); } catch (_) { }
 }
 $('mini').addEventListener('pointerdown', e => { if (TOUCH && S.mode === 'drive') { e.preventDefault(); tapKey('m'); } });
-$('prompt').onclick = () => { if (S.phase === 'lava') { refuseLava(); return; } if (nearSpecial && S.mode === 'drive') { P.speed = 0; openShop(nearSpecial); } };
+$('prompt').onclick = () => { if (S.phase === 'lava') { refuseLava(); return; } if (nearSpecial && S.mode === 'drive') { P.speed = 0; visit(nearSpecial); } };
 function useItem(k) {
   if (!profile.inv[k]) { toast(`No ${ITEMS[k].name}. Buy some at CSV!`, 'warn'); return; }
   if (k === 'tape' && Math.min(P.engine, P.tires, P.body) >= 70) { toast('Nothing to tape: the car is fine', 'warn'); return; }
   const mad = k === 'pie' && traffic.cars.filter(c => c.state === 'rage' && Math.hypot(c.x - P.x, c.z - P.z) < 80).sort((a, b) => Math.hypot(a.x - P.x, a.z - P.z) - Math.hypot(b.x - P.x, b.z - P.z))[0];
   if (k === 'pie' && !mad) { toast('Nobody is angry nearby. Save the pie!', 'warn'); return; }
   profile.inv[k]--; saveProfile(); sfx('ding');
-  if (k === 'tape') { for (const p of ['engine', 'tires', 'body']) P[p] = Math.max(P[p], 70); S.smokeT = 0; toast('Mega Tape! Good enough (70%)', 'good'); }
+  if (k === 'tape') { for (const p of ['engine', 'tires', 'body']) P[p] = Math.max(P[p], 70); S.smokeT = 0; tally.add('repairs'); saveProfile(); toast('Mega Tape! Good enough (70%)', 'good'); }
   if (k === 'pie') { traffic.calm(mad); toast(`The ${mad.name} caught the pie. "Aww. Drive safe!"`, 'good'); kidSay('fightwin'); }
   if (k === 'mints') { S.urge = Math.max(0, S.urge - 15); toast('Clench Mints: urge -15', 'good'); }
   if (k === 'fiber') { S.fiberT = 60; toast('Fiber Freeze: half urge for 60 s', 'good'); }
@@ -602,7 +611,7 @@ function resetToRoad(fine) {
   const q = world.roadQuery(P.x, P.z, 400); if (!q) return;
   P.x = q.px; P.z = q.pz; P.speed = 0; P.vx = P.vz = 0; P.teleport = true;
   const [x1, z1] = q.e.p[q.si - 1], [x2, z2] = q.e.p[q.si]; P.ang = Math.atan2(x2 - x1, z2 - z1);
-  if (fine) { profile.money = Math.max(0, profile.money - fine); saveProfile(); }
+  if (fine) { tally.add('tows'); profile.money = Math.max(0, profile.money - fine); saveProfile(); }
 }
 
 // ---------------- main update ----------------
@@ -716,6 +725,7 @@ function update(dt) {
   if (P.body <= 0) { resetToRoad(40); P.body = 45; P.engine = Math.max(P.engine, 45); S.t += 20; toast('TOTALED! Tow truck: -$40 and +20 s', 'bad'); }
   // --- wear & breakdowns: semi-realistic, caused by how you drive (no random tire failures)
   const dist = spd * dt;
+  tally.drive(dt, P.x, P.z, Math.hypot(P.vx, P.vz), S.phase === 'brown' || traffic.cars.some(c => c.state === 'rage' && Math.hypot(c.x - P.x, c.z - P.z) < 120));
   P.tires = Math.max(0, P.tires - dist * (P.offroad ? (spd > 12 ? 0.004 : 0.0015) : 0.00012) / (1 + 0.3 * profile.upg.tires));
   P.engine = Math.max(5, P.engine - dist * 0.00008 * (spd > st.max * 0.9 ? 6 : 1)); // redlining wears the engine
   if (P.tires < 20 && !S.flatWarned) { S.flatWarned = true; toast(TOUCH ? 'Tires are shredded! Stop and hold Tape, or get to a repair shop' : 'Tires are shredded! Hold F to patch, or get to a repair shop', 'bad'); }
@@ -727,7 +737,7 @@ function update(dt) {
     else if (P.engine < 65 && Math.random() < 0.5) { S.checkT = 20; toast('Check-engine light! Top speed limited for 20 s', 'warn'); }
   }
   const worst = Math.min(P.engine, P.tires, P.body);
-  if (keys['f'] && spd < 1 && worst < 70) { S.flatHold += dt; if (S.flatHold > 3) { P.engine = Math.max(P.engine, 70); P.tires = Math.max(P.tires, 70); P.body = Math.max(P.body, 70); S.smokeT = 0; S.flatHold = 0; toast('Duct tape fixed it! (70%) Full repairs at gas stations.', 'good'); sfx('ding'); } } else S.flatHold = 0;
+  if (keys['f'] && spd < 1 && worst < 70) { S.flatHold += dt; if (S.flatHold > 3) { P.engine = Math.max(P.engine, 70); P.tires = Math.max(P.tires, 70); P.body = Math.max(P.body, 70); S.smokeT = 0; S.flatHold = 0; tally.add('repairs'); toast('Duct tape fixed it! (70%) Full repairs at gas stations.', 'good'); sfx('ding'); } } else S.flatHold = 0;
   if (worst < 40 && !S.lowWarned) { S.lowWarned = true; bigAlert('Car is hurting!', TOUCH ? 'Stop, then hold the Tape button.' : 'Stop, then hold F to tape it. G finds a shop.', true, 'fix'); }
   if (worst > 60) S.lowWarned = false;
   $('fixhint').textContent = worst < 69 ? (S.flatHold > 0 ? `Taping… ${Math.ceil(3 - S.flatHold)}` : (TOUCH ? '' : 'Stop + hold F: duct tape · G: repair shop')) : '';
@@ -740,7 +750,7 @@ function update(dt) {
   if (S.urge >= 40 && !S.warned40) { S.warned40 = true; bigAlert('Uh oh…', 'The burrito is waking up. Watch the urge meter.', true); sfx('rumble'); }
   if (S.urge >= 60 && (S.phase === 'trip' || S.phase === 'repair')) codeBrown();
   if (S.phase === 'brown') { S.growlT = (S.growlT || 0) - dt; if (S.growlT <= 0) { S.growlT = 9; sfx('rumble'); } }
-  if (S.urge >= 100 && !S.accident) { if (S.free) { S.accident = true; S.urge = 0; bigAlert('Oops.', 'Code Brown happened. The kids will never forget this.'); backToTrip(); } else { endTrip(false); return; } }
+  if (S.urge >= 100 && !S.accident) { tally.add('oops'); if (S.free) { S.accident = true; S.urge = 0; bigAlert('Oops.', 'Code Brown happened. The kids will never forget this.'); backToTrip(); } else { endTrip(false); return; } }
   // --- specials (toilets, CSV, gas)
   nearSpecial = null;
   for (const m of markers) {
@@ -798,9 +808,9 @@ function updateLava(dt) {
   const gy = world.h(P.x, P.z, P.y), r = lava.update(dt, P, gy); traffic.lava = lava.level; if (lava.out && !r) return;
   if (S.phase === 'lava') { S.off += dt; S.breakT = Math.max(S.breakT, 8); }
   const head = LAVA_HEAD - lava.t; if (head > 0 && head < 3.05 && Math.ceil(head) !== S.lavaTick) { S.lavaTick = Math.ceil(head); tone(330, 0.12, 'square', 0.06); }
-  if (r === 'wet') { P.tires = Math.max(5, P.tires - dt * 3); S.smokeT = Math.max(S.smokeT, 0.4); if (!S.lavaWet) { S.lavaWet = true; sfx('splat'); toast('Lava! Get out of it!', 'bad'); kidSay('lavago'); } } else if (lava.cook <= 0) S.lavaWet = false;
-  if (r === 'win') { const pay = 50; addMoney(pay); S.fiberT = Math.max(S.fiberT, 45); sfx('coin'); kidSay('lavawin'); bigAlert('YOU BEAT THE LAVA!', `+$${pay}. Happy kids: slower urge for 45 s.`, true); profile.lava = (profile.lava || 0) + 1; saveProfile(); endLava(); }
-  if (r === 'toast') { sfx('flush'); kidSay('lavalose'); bigAlert('YOU\'RE TOAST!', `You lasted ${Math.round(lava.t)} seconds.`, true); P.speed *= 0.3; endLava(); }
+  if (r === 'wet') { P.tires = Math.max(5, P.tires - dt * 3); S.smokeT = Math.max(S.smokeT, 0.4); if (!S.lavaWet) { S.lavaWet = true; sfx('splat'); toast('Lava! Get out of it!', 'bad'); kidSay('lavago'); } } else if (lava.cook <= 0) S.lavaWet = false; if (r === 'wet') tally.add('lavaSec', dt);
+  if (r === 'win') { tally.add('lavaWon'); const pay = 50; addMoney(pay); S.fiberT = Math.max(S.fiberT, 45); sfx('coin'); kidSay('lavawin'); bigAlert('YOU BEAT THE LAVA!', `+$${pay}. Happy kids: slower urge for 45 s.`, true); profile.lava = (profile.lava || 0) + 1; saveProfile(); endLava(); }
+  if (r === 'toast') { tally.add('lavaLost'); saveProfile(); sfx('flush'); kidSay('lavalose'); bigAlert('YOU\'RE TOAST!', `You lasted ${Math.round(lava.t)} seconds.`, true); P.speed *= 0.3; endLava(); }
 }
 // first 400 m on a named trail puts it in the family's trail log and pays a little
 function rideTrail(t, d) {
@@ -808,6 +818,7 @@ function rideTrail(t, d) {
   log[t.n] = 1; const n = Object.keys(log).length; addMoney(40); sfx('coin'); toast(`🥾 Trail logged: ${t.n}! +$40 (${n} so far)`, 'good');
 }
 function crash(impact, msg) {
+  tally.crash();
   const st = carStat(), dmg = impact * 0.55 * st.armor;
   P.body = Math.max(0, P.body - dmg); P.engine = Math.max(5, P.engine - dmg * 0.2); if (impact > 8) P.tires = Math.max(0, P.tires - (impact - 8) * 1.2); // hard hits bend rims and cut tires
   if (impact > 6) { S.urge += Math.min(8, impact * 0.35); toast(`${msg} Jolt! Urge +${Math.round(Math.min(8, impact * 0.35))}`, 'bad'); kidSay('crash'); }
@@ -1018,7 +1029,7 @@ const QS = new URLSearchParams(location.search), LIVE = QS.get('from') && QS.get
   $('loadbytes').textContent = 'Loading physics engine…';
   if (await loadRapier()) PHYS = new Physics(world);
   buildMarkers();
-  window.__rr = { lava, callLava, step: update, grass, buildPlayer, openShop, addMoney, startFree, startTrip, endTrip, codeBrown, routeRepair, toggleHoldIt, mirror, CARS, borrow: k => { S.ride = k; buildPlayer(); }, renderer, S, P, world, traffic, profile: () => profile, get phys() { return PHYS; } };
+  window.__rr = { tally, encounter, pause, brawl, crash, visit, lava, callLava, step: update, grass, buildPlayer, openShop, addMoney, startFree, startTrip, endTrip, codeBrown, routeRepair, toggleHoldIt, mirror, CARS, borrow: k => { S.ride = k; buildPlayer(); }, renderer, S, P, world, traffic, profile: () => profile, get phys() { return PHYS; } };
   const A = world.dest[0]; P.x = A.x; P.z = A.z; S.goal = { name: '', x: A.x, z: A.z };
   buildPlayer(); world.update(P.x, P.z, P.x, P.z);
   $('loading').style.display = 'none';
