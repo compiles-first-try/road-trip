@@ -28,14 +28,16 @@ function patch(mat, key, { vHead = '', vMain = '', fHead = '', color = '', out =
   mat.onBeforeCompile = sh => {
     if (simple && easy !== undefined) { color = easy; out = ''; }
     Object.assign(sh.uniforms, { uT, uSun, uN }, uniforms, mat.userData.u || {});
-    sh.vertexShader = 'varying vec3 vW; varying vec3 vNw; uniform float uT;\n' + vHead + '\n' + sh.vertexShader
+    sh.vertexShader = 'varying vec3 vW; varying vec3 vNw; uniform float uT; uniform vec3 uSun;\n' + vHead + '\n' + sh.vertexShader
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + vMain)
       .replace('#include <project_vertex>', `#include <project_vertex>
         vec4 wPos4 = vec4(transformed, 1.0); vec3 wNrm = objectNormal;
         #ifdef USE_INSTANCING
           wPos4 = instanceMatrix * wPos4; wNrm = mat3(instanceMatrix) * wNrm;
         #endif
-        vW = (modelMatrix * wPos4).xyz; vNw = normalize(mat3(modelMatrix) * wNrm);`);
+        vW = (modelMatrix * wPos4).xyz; vNw = normalize(mat3(modelMatrix) * wNrm);`)
+      // two-sided walls and roofs have no reliable outside: push the shadow lookup towards the sun, never into the building (it shadowed itself)
+      .replace('#include <shadowmap_vertex>', 'if (dot(vNw, uSun) < 0.0) transformedNormal = -transformedNormal;\n#include <shadowmap_vertex>');
     sh.fragmentShader = 'varying vec3 vW; varying vec3 vNw; uniform float uT; uniform vec3 uSun;\n' + NOISE + fHead + '\n' + sh.fragmentShader
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + color)
       .replace('#include <opaque_fragment>', out + '\n#include <opaque_fragment>');
@@ -112,7 +114,8 @@ export function groundMaterial(map, splat, ox = 0, oz = 0, size = 1) {
         if (gn > 0.0) diffuseColor.rgb *= mix(1.0, 0.62 + 0.42 * vnoise(vW.xz * 2.3) + 0.36 * vnoise(vW.xz * 12.0 + 3.0 * vnoise(vW.zx * 1.9)), gn); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.30,0.26,0.12), 0.35 * smoothstep(0.62, 0.8, fbm(vW.xz * 0.21 + 9.0)));
         float st = smoothstep(0.86, 0.70, vNw.y); if (st > 0.0) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.17,0.135,0.095) * (0.6 + 0.9 * vnoise(vW.xz * 1.3 + vW.y)), st * 0.75);
         vec4 s = texture2D(uSpl, (vW.xz - uO.xy) / uO.z); float g = 0.86 + 0.28 * vnoise(vW.xz * 6.0) * 1.0 + 0.1 * (b - 0.5);
-        vec3 sc = pow(s.rgb / max(s.a, 0.004), vec3(2.2)); diffuseColor.rgb = mix(diffuseColor.rgb, sc * g, s.a); }`,
+        g = mix(clamp(dot(diffuseColor.rgb, vec3(0.3,0.6,0.1)) / 0.12, 0.55, 1.6), g, smoothstep(0.87, 0.98, s.a)); // see-through paint (photo lawns, woods floor) keeps the grass detail, pavement does not
+        vec3 sc = pow(s.rgb / max(s.a, 0.004), vec3(2.2)) * mix(1.35, 1.0, smoothstep(0.87, 0.98, s.a)); diffuseColor.rgb = mix(diffuseColor.rgb, sc * g, s.a); }`,
   });
 }
 
@@ -216,20 +219,24 @@ export function treeMaterial() {
 
 // ---------- ground paint for one 300 m tile, drawn once into a texture ----------
 const G_COL = ['#54565a', '#45474b', '#77746d', '#a9a59b', '#2f9fc9', '#3c6f55', '#9a7f58'];
+const hex6 = v => '#' + v.toString(16).padStart(6, '0');
 export function paintGround(world, x, z, d, px) {
   const T = world.tileSize, X = x * T, Z = z * T, k = px / T, cv = document.createElement('canvas'); cv.width = cv.height = px; const g = cv.getContext('2d');
-  const tr = world.treesOf(d, x, z);
-  for (let i = 0; i < tr.length; i += 3) { const r = Math.max(2.5, tr[i + 2] * 0.27) * k, a = (tr[i] - X) * k, b = (tr[i + 1] - Z) * k; const gr = g.createRadialGradient(a, b, r * 0.2, a, b, r); const c = (i % 9) < 3 ? '92,74,48' : '66,70,38'; gr.addColorStop(0, `rgba(${c},.62)`); gr.addColorStop(1, `rgba(${c},0)`); g.fillStyle = gr; g.fillRect(a - r, b - r, 2 * r, 2 * r); }
-  for (const b of d.b) { let cx = 0, cz = 0; for (const p of b.p) { cx += p[0]; cz += p[1]; } cx = (cx / b.p.length - X) * k; cz = (cz / b.p.length - Z) * k; const r = (b.c === 'shed' ? 7 : 24) * k, gr = g.createRadialGradient(cx, cz, 0, cx, cz, r); gr.addColorStop(0, 'rgba(104,148,66,.55)'); gr.addColorStop(1, 'rgba(104,148,66,0)'); g.fillStyle = gr; g.fillRect(cx - r, cz - r, 2 * r, 2 * r); }
+  const tr = world.treesOf(d, x, z), ph = d.ph, ta = ph ? 0.3 : 0.62;
+  if (ph) { g.globalAlpha = 0.82; g.imageSmoothingQuality = 'high'; g.drawImage(ph.img, ph.sx, ph.sy, ph.sw, ph.sw, 0, 0, px, px); g.globalAlpha = 1; } // real ground colours from the aerial photo
+  for (let i = 0; i < tr.length; i += 3) { const r = Math.max(2.5, tr[i + 2] * 0.27) * k, a = (tr[i] - X) * k, b = (tr[i + 1] - Z) * k; const gr = g.createRadialGradient(a, b, r * 0.2, a, b, r); const c = (i % 9) < 3 ? '92,74,48' : '66,70,38'; gr.addColorStop(0, `rgba(${c},${ta})`); gr.addColorStop(1, `rgba(${c},0)`); g.fillStyle = gr; g.fillRect(a - r, b - r, 2 * r, 2 * r); }
+  if (!ph) for (const b of d.b) { let cx = 0, cz = 0; for (const p of b.p) { cx += p[0]; cz += p[1]; } cx = (cx / b.p.length - X) * k; cz = (cz / b.p.length - Z) * k; const r = (b.c === 'shed' ? 7 : 24) * k, gr = g.createRadialGradient(cx, cz, 0, cx, cz, r); gr.addColorStop(0, 'rgba(104,148,66,.55)'); gr.addColorStop(1, 'rgba(104,148,66,0)'); g.fillStyle = gr; g.fillRect(cx - r, cz - r, 2 * r, 2 * r); }
   // gravelly road shoulders
   g.lineJoin = g.lineCap = 'round';
-  for (const ei of world.edgesNear(X + T / 2, Z + T / 2, T * 0.72)) { const e = world.edges[ei]; g.strokeStyle = e.c === 'track' ? 'rgba(120,98,66,.7)' : 'rgba(122,114,96,.62)'; g.lineWidth = (e.w + (e.c === 'track' ? 0.6 : 1.5)) * k; g.beginPath(); e.p.forEach((p, i) => i ? g.lineTo((p[0] - X) * k, (p[1] - Z) * k) : g.moveTo((p[0] - X) * k, (p[1] - Z) * k)); g.stroke(); }
-  for (const pass of [6, 5, 2, 1, 0, 3, 4]) for (const q of d.g || []) {
+  for (const ei of world.edgesNear(X + T / 2, Z + T / 2, T * 0.72)) { const e = world.edges[ei]; g.strokeStyle = e.c === 'track' ? 'rgba(120,98,66,.7)' : ph ? 'rgba(122,114,96,.4)' : 'rgba(122,114,96,.62)'; g.lineWidth = (e.w + (e.c === 'track' ? 0.6 : 1.5)) * k; g.beginPath(); e.p.forEach((p, i) => i ? g.lineTo((p[0] - X) * k, (p[1] - Z) * k) : g.moveTo((p[0] - X) * k, (p[1] - Z) * k)); g.stroke(); }
+  for (const pass of [6, 5, 2, 1, 0, 3, 4]) for (const [qi, q] of (d.g || []).entries()) {
     if (q[0] !== pass) continue; g.beginPath();
     for (let r = 1; r < q.length; r++) { const a = q[r]; g.moveTo(a[0] / 10 * k, a[1] / 10 * k); for (let i = 2; i < a.length; i += 2) g.lineTo(a[i] / 10 * k, a[i + 1] / 10 * k); g.closePath(); }
-    let c = G_COL[pass]; if (pass === 0) { const h = (q[1][0] * 7 + q[1][1] * 13) % 10; c = h < 6 ? c : h < 8 ? '#8d897f' : '#7a6f5c'; } // asphalt, concrete or gravel drive
+    let c = G_COL[pass]; if (pass === 0) { const h = (q[1][0] * 7 + q[1][1] * 13) % 10; c = h < 6 ? c : h < 8 ? '#8d897f' : '#7a6f5c'; }
+    if (d.gc && d.gc[qi] >= 0 && pass !== 4 && pass !== 5) c = hex6(d.gc[qi]); // its real colour from the photo // asphalt, concrete or gravel drive
     if (pass === 4) { g.strokeStyle = '#d8d4c8'; g.lineWidth = 1.6 * k; g.stroke(); } else if (pass === 5) { g.strokeStyle = '#e6e6e6'; g.lineWidth = .3 * k; }
     g.fillStyle = c; g.fill('evenodd');
   }
+  for (const p of d.pools || []) { g.beginPath(); g.ellipse((p.x - X) * k, (p.z - Z) * k, p.a * k, p.b * k, p.r, 0, 7); g.strokeStyle = '#d8d4c8'; g.lineWidth = 1.6 * k; g.stroke(); g.fillStyle = G_COL[4]; g.fill(); }
   const t = new THREE.CanvasTexture(cv); t.flipY = false; t.premultiplyAlpha = true; t.anisotropy = 4; return t; // colours are decoded in the shader
 }

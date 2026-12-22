@@ -3,7 +3,10 @@
 // Elevation: AWS Terrain Tiles (terrarium; USGS 3DEP in the US). Output matches the shipped East Hampton data
 // (meta.json + tile packs + DEM grids), so world.js runs it unchanged.
 
+// Colours, woods, lawns and pools: USDA NAIP aerial photos (USGS National Map), read by aerial.js while you drive.
+
 import { sampleGrid } from './dem1m.js';
+import { LiveAerial } from './aerial-live.js';
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 const TILE = 300, PACK = 3, MAX_SPAN = 9000; // metres
 const DRIVE = { motorway: 12, trunk: 11, primary: 10, secondary: 9, tertiary: 8, residential: 7, unclassified: 6.5, unknown: 6, service: 4.5, track: 4 };
@@ -53,7 +56,7 @@ nwr["amenity"~"^(fuel|fast_food|restaurant|cafe|pharmacy)$"](${bb});
 nwr["shop"~"^(convenience|supermarket|chemist|gas)$"](${bb});
 );out body geom qt;`;
   let err;
-  for (let round = 0; round < 2; round++) for (const url of OVERPASS) {
+  for (let round = 0; round < 4; round++) for (const url of OVERPASS) {
     try {
       say(`Downloading roads and buildings (${new URL(url).host})…`);
       const ac = new AbortController(), to = setTimeout(() => ac.abort(), 150000);
@@ -64,8 +67,9 @@ nwr["shop"~"^(convenience|supermarket|chemist|gas)$"](${bb});
       const buf = new Uint8Array(got); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length; }
       const txt = new TextDecoder().decode(buf); if (txt[0] !== '{') throw new Error('map server error'); const j = JSON.parse(txt); if (j.remark && /runtime error|timed out|out of memory/i.test(j.remark)) throw new Error(j.remark);
       return j;
-    } catch (e) { err = e; console.warn('overpass', url, e); }
-    await sleep(1500);
+    } catch (e) { err = e; console.warn('overpass', url, e.message || e); }
+    if (url === OVERPASS.at(-1) && round < 3) say('The free map servers are busy. Trying again…');
+    await sleep(url === OVERPASS.at(-1) ? 4000 * (round + 1) : 1500);
   }
   throw new Error('The map servers did not answer: ' + (err && err.message));
 }
@@ -301,5 +305,5 @@ export async function buildLive(fromQ, toQ, say = () => { }) {
   const dem = { x0: ex0, z0: ez0, step: 20, nx, nz, a, fine: { step: FST, size: FS, n: FN, rx, rz }, f2: lidar ? f2 : null,
     source: lidar ? 'USGS 3DEP 1 m lidar (S1M) + AWS Terrain Tiles' : 'AWS Terrain Tiles (terrarium) / USGS 3DEP', regions: fine };
   say('Ready!');
-  return { meta, packs, dem, from: A, to: B, lidar };
+  return { meta, packs, dem, aer: LiveAerial.make({ meta, packs, proj, start: nodes[na] }), from: A, to: B, lidar };
 }

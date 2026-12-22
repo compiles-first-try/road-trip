@@ -5,6 +5,8 @@ import * as THREE from 'three';
 import * as GFX from './gfx.js';
 import { MeshBuf, addBuilding } from './buildings.js';
 
+// asphalt as it looks in the aerial photo (fresh black, worn grey), kept dark enough for the lane paint to read
+const roadTone = e => { if (!(e.ac >= 0)) return 0; const f = v => Math.round(Math.min(118, Math.max(44, 14 + v * 0.58))); return f(e.ac >> 16) << 16 | f(e.ac >> 8 & 255) << 8 | f(e.ac & 255); };
 const ROAD_COLOR = { motorway: 0x34373c, trunk: 0x35383d, primary: 0x3a3d42, secondary: 0x3d4045, tertiary: 0x42454a,
   residential: 0x4a4d52, unclassified: 0x4a4d52, unknown: 0x4e5156, service: 0x5b5d61, track: 0x8a7756 };
 const ROAD_Y = { track: 0.03, service: 0.05, unknown: 0.06, unclassified: 0.07, residential: 0.08, tertiary: 0.10,
@@ -77,6 +79,7 @@ function bil2(a, nx, nz, fx, fz) {
   const i = fx | 0, j = fz | 0, u = fx - i, v = fz - j, o = j * nx + i, a0 = a[o], a1 = a[o + 1], a2 = a[o + nx], a3 = a[o + nx + 1];
   return a0 + (a1 - a0) * u + (a2 - a0) * v + (a0 - a1 - a2 + a3) * u * v;
 }
+const TC64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 export class World {
   constructor(scene) {
     this.scene = scene;
@@ -181,8 +184,26 @@ export class World {
       if (src && src.dem.f2 && q !== 'off') this.f2 = src.dem.f2;
       if (this.f2) { this.f2arr = new Array(this.f2.rx * this.f2.rz); this.f2st = new Map(); }
     }
-    this.buildWater(); this.buildGround();
+    this.aer = (src ? src.aer : m.aer) || null; this.aerP = new Map();
+    this.buildWater(); this.buildGround(); const A = this.aer;
+    if (A && A.live) A.attach(this); else if (A && A.over) fetch(A.over, { cache: 'no-cache' }).then(r => r.blob()).then(b => createImageBitmap(b)).then(img => this.setOverview(img, A.x0, A.z0, A.osize)).catch(() => { });
   }
+  // ---------- aerial photo colours (aerial.js) ----------
+  // the piece of the shipped photo sheet under one tile, or null
+  photoOf(x, z) {
+    const A = this.aer, T = this.tileSize; if (!A || A.live) return Promise.resolve(null);
+    const i = Math.floor((x * T - A.x0) / A.size), j = Math.floor((z * T - A.z0) / A.size), k = i + '_' + j;
+    let p = this.aerP.get(k); if (!p) { if (this.aerP.size > 5) this.aerP.delete(this.aerP.keys().next().value); p = fetch(`${A.dir}/${k}.jpg`, { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error('no photo ' + k); return r.blob(); }).then(b => createImageBitmap(b)).catch(() => null); this.aerP.set(k, p); }
+    const s = A.px / A.size; return p.then(img => img && { img, sx: (x * T - A.x0 - i * A.size) * s, sy: (z * T - A.z0 - j * A.size) * s, sw: T * s });
+  }
+  // new colours or trees arrived for a loaded tile (live towns): repaint its ground and rebuild its meshes when there is time
+  refreshTile(k) {
+    const t = this.tiles.get(k); if (!t) return; const p = Math.hypot((t.x + .5) * this.tileSize - this.car[0], (t.z + .5) * this.tileSize - this.car[1]);
+    t.sig = null; this.jobs.set('B' + k, { p: 40 + p, run: () => this.rebuildTile(k) }); // no sig: update() queues it again if it clears the job list first
+    this.jobs.set('G' + k, { p: 60 + p, run: () => { const c = this.terr.get(k), g0 = t.gm, x0 = t.gtex; t.gm = null; const m = this.cellMat(t.x, t.z); if (c && m) c.traverse(o => { if (o.isMesh) o.material = m; }); if (g0) { g0.dispose(); x0.dispose(); } } });
+  }
+  // the whole map in one small photo colours the land beyond the loaded tiles
+  setOverview(img, x0, z0, size) { const t = new THREE.Texture(img); t.flipY = false; t.anisotropy = 4; t.needsUpdate = true; for (const m of [this.groundMat, this.farMat]) if (m) { const u = m.userData.u; u.uSpl.value = t; u.uO.value.set(x0, z0, size); } }
   setStructs(e) {
     const r = [];
     for (const [k, list] of [[1, e.br], [2, e.tu]]) if (Array.isArray(list)) for (const it of list) {
@@ -472,7 +493,7 @@ export class World {
     }
     const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g2.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     g2.setIndex(this.gridIndex(nx, nz, false)); g2.computeVertexNormals();
-    const fm = GFX.groundMaterial(tex), gfxCompile = fm.onBeforeCompile; fm.polygonOffset = true; fm.polygonOffsetFactor = 2; fm.polygonOffsetUnits = 4;
+    const fm = GFX.groundMaterial(tex), gfxCompile = fm.onBeforeCompile; this.farMat = fm; fm.polygonOffset = true; fm.polygonOffsetFactor = 2; fm.polygonOffsetUnits = 4;
     this.farU = { uCar: { value: new THREE.Vector3(0, 0, 0) }, uR: { value: this.touch ? 380 : 560 } };
     const farKey = fm.customProgramCacheKey; fm.customProgramCacheKey = () => farKey() + '-far';
     fm.onBeforeCompile = sh => {
@@ -584,7 +605,9 @@ export class World {
   }
   // true on a real driveway, parking lot or other pavement
   paved(x, z) {
-    const T = this.tileSize, i = Math.floor(x / T), j = Math.floor(z / T), t = this.tiles.get(i + ',' + j); if (!t || !t.d.g) return false;
+    const T = this.tileSize, i = Math.floor(x / T), j = Math.floor(z / T), t = this.tiles.get(i + ',' + j); if (!t) return false;
+    if (t.d.pg) { const G = t.d.pg, u = Math.floor((x - G.x0) * G.n / G.S), v = Math.floor((z - G.z0) * G.n / G.S); return !!G.a[v * G.n + u]; } // live towns: grey in the aerial photo
+    if (!t.d.g) return false;
     if (!t.pv) t.pv = t.d.g.filter(q => q[0] < 3 || q[0] === 5).map(q => { const r = q.slice(1).map(a => { const o = []; for (let k = 0; k < a.length; k += 2) o.push([a[k] / 10, a[k + 1] / 10]); return o; }), xs = r[0].map(p => p[0]), zs = r[0].map(p => p[1]); return { r, b: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)] }; });
     const u = x - i * T, v = z - j * T; return t.pv.some(p => u > p.b[0] && u < p.b[2] && v > p.b[1] && v < p.b[3] && pip(p.r[0], u, v) && !p.r.slice(1).some(h => pip(h, u, v)));
   }
@@ -706,7 +729,7 @@ export class World {
       // tiles are shipped in 3x3 region files; fetch the region once, build only this tile
       const pk = Math.floor(x / this.pack) + '_' + Math.floor(z / this.pack);
       if (!this.packs.has(pk)) this.packs.set(pk, this.livePacks ? Promise.resolve(this.livePacks.get(pk) || {}) : fetch(`data/tiles/${pk}.json`, { cache: 'no-cache' }).then(r => r.json()));
-      const d = (await this.packs.get(pk))[k]; if (d) { d.x = x; d.z = z; } await this.ensureDem((x + .5) * this.tileSize, (z + .5) * this.tileSize);
+      const d = (await this.packs.get(pk))[k]; if (d) { d.x = x; d.z = z; } const [ph] = await Promise.all([this.photoOf(x, z), this.ensureDem((x + .5) * this.tileSize, (z + .5) * this.tileSize)]); if (d && ph) d.ph = ph; if (this.aer && this.aer.live) this.aer.want(x, z);
       if (!this.loading.has(k) || !d) { this.loading.delete(k); return; }
       const bb = this.tileBox(x, z, d), sig = this.sigBox(bb[0] - 30, bb[1] - 30, bb[2] + 30, bb[3] + 30);
       const t = this.timedBuild(d); t.x = x; t.z = z; t.d = d; t.bb = bb; t.sig = sig; this.tiles.set(k, t); this.root.add(t.group); this.treeLod(t);
@@ -806,7 +829,7 @@ export class World {
       for (let i = 0; i < n; i++) { const a1 = i / n * Math.PI * 2, a2 = (i + 1) / n * Math.PI * 2; tri3(c, [p.x + Math.cos(a2) * r, yc - CAMBER * r, p.z + Math.sin(a2) * r], [p.x + Math.cos(a1) * r, yc - CAMBER * r, p.z + Math.sin(a1) * r], color, r * .25, r * .8, r * .8, r); }
     };
     for (const ei of d.own) {
-      const e = this.edges[ei], y = ROAD_Y[e.c] || 0.06, color = ROAD_COLOR[e.c] || 0x4a4d52;
+      const e = this.edges[ei], y = ROAD_Y[e.c] || 0.06, color = roadTone(e) || ROAD_COLOR[e.c] || 0x4a4d52;
       ribbonE(e, 0, e.w, y, color);
       cap(e, 0, y - 0.004, color); cap(e, e.L, y - 0.004, color);
       if (['trunk', 'primary', 'secondary', 'tertiary', 'motorway'].includes(e.c) && e.L > 12) {
@@ -831,12 +854,13 @@ export class World {
       // lidar-measured buildings: b.ez = eave elevation (m, same datum as the ground), b.rv = roof rise above the eave at each corner, b.rf = roof facets
       const LID = b.ez !== undefined && b.ez > G + 1.5, wallH = LID ? b.ez - G : isHouse ? Math.max(b.c === 'shed' ? 2.1 : 2.6, h * 0.62) : h, top = G + wallH;
       rc.setHex(isHouse || b.rf ? HOUSE_ROOFS[Math.floor(hash(Math.round(cx * 3 - cz)) * HOUSE_ROOFS.length)] : sp ? 0xd8d8d6 : 0x6f7073);
+      if (b.rc >= 0) rc.setHex(b.rc); // real roof colour from the aerial photo
       const q = isHouse || !sp ? this.roadQuery(cx, cz, 60) : this.roadQuery(cx, cz, 90);
       const ridge = addBuilding(B, { b: LID ? b : { ...b, rf: null, ez: undefined }, G, gh, gmin, wallH, top, rv: LID && b.rv ? b.rv : null, wc, rc, sp, isHouse, q, rand });
       if (isHouse && b.c !== 'shed') {
         if (q && q.d > 6 && q.d < 55) {
           const nx = (cx - q.px) / q.d, nz = (cz - q.pz) / q.d, edgeOff = q.e.w / 2;
-          if (!hasPaint) ribbon([[q.px + nx * edgeOff, q.pz + nz * edgeOff], [cx, cz]], 0, 3, 0.035, 0x6e6e6e); // no surveyed driveways in live maps: draw a simple one
+          if (!hasPaint && !d.ph) ribbon([[q.px + nx * edgeOff, q.pz + nz * edgeOff], [cx, cz]], 0, 3, 0.035, 0x6e6e6e); // no surveyed driveways in live maps: draw a simple one
           const mx = q.px + nx * (edgeOff + 0.9) - nz * 2.2, mz = q.pz + nz * (edgeOff + 0.9) + nx * 2.2, mh = this.h(mx, mz);
           B.tube(mx, mz, 0.06, 0.06, mh - 0.3, mh + 1.0, C_POST, 5); box(mx, mz, 0.3, 0.5, mh + 1.0, mh + 1.32, wc.clone().multiplyScalar(0.6), Math.atan2(nx, nz)); // mailbox
         }
@@ -925,6 +949,7 @@ export class World {
     for (const kind of ['oak', 'pine']) if (sets[kind].length) inst(this.treeG[kind][2], sets[kind].length, k => {
       const i = sets[kind][k] * 3, x = tr[i], z = tr[i + 1], h = tr[i + 2], r = hash(Math.round(x * 3 + z * 7)), w = Math.min(h * (1.05 + r * 0.5), 9 + h * 0.55); v3.set(x, this.h(x, z) - 0.25, z); s3.set(w, h, w); q4.setFromAxisAngle(up, r * 6.28);
       if (kind === 'pine') tint.setHSL(0.36 + 0.04 * r, 0.34, 0.13 + 0.05 * r); else { const r2 = hash(Math.round(x * 11 - z * 5)); tint.setHSL(0.215 + 0.085 * r2, 0.45 + 0.12 * r, 0.155 + 0.075 * r); }
+      const v = d.tc ? TC64.indexOf(d.tc[sets[kind][k]]) : -1; if (v >= 0) { const G = (0.165 + 0.05 * (v >> 4)) * (0.88 + 0.24 * r) * (kind === 'pine' ? 0.72 : 1); tint.setRGB(G * (0.52 + 0.1 * (v >> 2 & 3)), G, G * (kind === 'pine' ? 0.42 : 0.2 + 0.08 * (v & 3))); } // this crown's own green
     }, kind);
     return { group, buildings, trees };
   }

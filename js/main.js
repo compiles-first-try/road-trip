@@ -792,6 +792,7 @@ function minimap() {
 // ---------------- auto quality: while a slow machine stays under ~28 fps, take one step down every 4 s: sharpness, shadows, simple surfaces, softer still ----------------
 const AQ = { t: 0, sum: 0, n: 0, lvl: 0 };
 const recompile = () => scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => m.needsUpdate = true); });
+const LOOK_FULL = /[?&]look=full/.test(location.search); // testing: keep every effect on, however slow
 const AQ_STEPS = [
   () => renderer.getPixelRatio() > 1 && (renderer.setPixelRatio(1), resize(), true),
   () => renderer.shadowMap.enabled && (renderer.shadowMap.enabled = false, sun.castShadow = false, recompile(), true),
@@ -799,7 +800,7 @@ const AQ_STEPS = [
   () => { renderer.setPixelRatio(renderer.getPixelRatio() * 0.75); resize(); return true; },
 ];
 function autoQuality(raw) {
-  if (raw > 0.5 || AQ.lvl >= AQ_STEPS.length) return; AQ.sum += raw; AQ.n++; AQ.t += raw; if (AQ.t < 4) return;
+  if (raw > 0.5 || LOOK_FULL || AQ.lvl >= AQ_STEPS.length) return; AQ.sum += raw; AQ.n++; AQ.t += raw; if (AQ.t < 4) return;
   const avg = AQ.sum / AQ.n; AQ.t = AQ.sum = AQ.n = 0; if (avg < 0.036) return;
   while (AQ.lvl < AQ_STEPS.length && !AQ_STEPS[AQ.lvl++]());
 }
