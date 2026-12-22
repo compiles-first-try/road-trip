@@ -8,9 +8,9 @@ const uSun = { value: SUN_DIR };
 
 // phones get the same look with fewer noise layers
 const LITE = typeof matchMedia !== 'undefined' && (matchMedia('(pointer:coarse)').matches || 'ontouchstart' in window || /[?&]touch/.test(location.search));
-const uN = { value: (() => { const n = 256, d = new Uint8Array(n * n * 4); let s = 1234567; for (let i = 0; i < d.length; i++) { s = Math.imul(s ^ (s >>> 15), 2246822519) + 0x9e3779b9 | 0; d[i] = (s >>> 11) & 255; }
+export const uN = { value: (() => { const n = 256, d = new Uint8Array(n * n * 4); let s = 1234567; for (let i = 0; i < d.length; i++) { s = Math.imul(s ^ (s >>> 15), 2246822519) + 0x9e3779b9 | 0; d[i] = (s >>> 11) & 255; }
   const t = new THREE.DataTexture(d, n, n); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapNearestFilter; t.generateMipmaps = true; t.needsUpdate = true; return t; })() };
-const NOISE = (LITE ? '#define LITE\n' : '') + `
+export const NOISE = (LITE ? '#define LITE\n' : '') + `
 float h21(vec2 p){ p = mod(p, 1024.0); vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 uniform sampler2D uN; // 256 x 256 random lattice: one texture read instead of four hashes, and mipmaps stop far shimmer
 float vnoise(vec2 p){ vec2 i = floor(p), f = p - i; f = f*f*(3.0-2.0*f); return texture2D(uN, (i + f + 0.5) / 256.0).r; }

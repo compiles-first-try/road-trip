@@ -20,6 +20,8 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 #goal div>*{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #goal b{font:900 28px/1 Nunito}
 #goal small{font:800 14px/1.2 Nunito;color:#cfe3ee;margin-top:3px}
+#goal .to{display:flex}#goal .to span{white-space:nowrap}#navto{overflow:hidden;text-overflow:ellipsis}#navleft{flex:none}
+#goal.lava{background:rgba(120,20,8,.92)}
 #goal.brown{background:rgba(95,50,15,.92);animation:pulse 0.8s infinite alternate}
 @keyframes pulse{to{box-shadow:0 0 0 6px rgba(255,170,60,.45)}}
 #urge{top:12px;right:12px;width:250px}
@@ -30,6 +32,7 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 #stats{top:12px;left:12px;font:900 18px Nunito}
 #beatstars{color:#ffd34d;letter-spacing:2px;margin-right:6px}#beatlbl{font-size:.8em;opacity:.85}
 #beat.hurry #time{color:#ffb020}
+#lavagap{font-size:.85em;color:#ffcf9a}#lavagap.near{color:#ff6a3a}
 #money{color:#7dff9b}
 #speedo{bottom:14px;right:14px;text-align:right;width:220px}
 #spd{font:400 56px/1 Bungee}
@@ -97,6 +100,7 @@ kbd{font:900 13px Nunito;background:#fff;color:#111;border-radius:6px;padding:2p
 #touch .acts small{font:900 11px Nunito;margin-top:2px;white-space:nowrap}
 /* Pause and Honk come first from the right end, so they never move */
 #touch .acts{flex-direction:row-reverse}#touch .acts [data-k=pause]{order:-2;flex:none;width:50px}#touch .acts [data-k=honk]{order:-1;flex:none;width:50px}
+#touch.many .acts small{font-size:9px;letter-spacing:-.2px}
 #touch .acts button.glow{background:#ffd34d;color:#111;border-color:#fff;box-shadow:0 0 0 4px rgba(255,211,77,.4)}
 .touchhelp{display:none}
 /* start menu: the middle scrolls, the Start row never does */
@@ -104,6 +108,7 @@ kbd{font:900 13px Nunito;background:#fff;color:#111;border-radius:6px;padding:2p
 #menu .scroll{overflow:auto;padding:20px 26px 12px}
 #menu p.lead{margin:0 0 4px}
 .gorow{display:flex;gap:14px;align-items:center;padding:12px 26px;background:#1b2533;flex:none}.gorow #go{min-height:54px;font-size:20px;padding:10px 28px;white-space:nowrap}
+#howGo{flex:none;width:48px;padding:0;font-size:20px}
 .row3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 12px}.row3 .wide{grid-column:span 2}
 .fold{margin:10px 0 0;padding:10px 12px;background:#1b2533;border-radius:14px}.fold summary{font:900 16px Nunito;cursor:pointer}
 #cars{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
@@ -158,7 +163,7 @@ body.touch.portrait #prompt{bottom:calc(376px + env(safe-area-inset-bottom));wid
 body.touch.portrait #bigalert{max-width:94vw}body.touch.portrait #toasts{width:94vw}
 body.touch.portrait #kids{display:none}
 body.touch.portrait .row3{grid-template-columns:1fr 1fr}body.touch.portrait .row3>div:first-child,body.touch.portrait .row3 .wide{grid-column:1/-1}
-@media(max-height:399px){body.touch.compact:not(.portrait) #touch .acts{width:auto;flex-wrap:nowrap}body.touch.compact:not(.portrait) #prompt{bottom:104px}body.touch.compact:not(.portrait) #street{max-width:24vw}}
+@media(max-height:399px){body.touch.compact:not(.portrait) #touch .acts{width:auto;flex-wrap:nowrap}body.touch.compact:not(.portrait) #prompt{bottom:10px;left:300px;width:206px;font-size:14px;line-height:1.15;padding:6px 10px;text-align:center}body.touch.compact.asking:not(.portrait) #street{display:none}body.touch.compact:not(.portrait) #toasts{width:calc(100vw - 350px)}body.touch.compact:not(.portrait) #street{max-width:24vw}}
 @media(max-height:760px){body.touch.portrait #mini canvas{width:92px!important;height:92px!important}body.touch.portrait #street{bottom:calc(308px + env(safe-area-inset-bottom))}body.touch.portrait #prompt{bottom:calc(346px + env(safe-area-inset-bottom))}}
 @media(max-width:700px){#urge{width:170px}#mini canvas{width:150px;height:150px}#kids{display:none}#spd{font-size:40px}#speedo{width:160px}h1{font-size:36px}#cars{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -169,8 +174,8 @@ body.touch.portrait .row3{grid-template-columns:1fr 1fr}body.touch.portrait .row
 <canvas id="c"></canvas>
 <div id="vignette"></div><div id="splat"></div>
 
-<div class="hud panel" id="stats"><div id="beat" title="Time left for this many stars"><span id="beatstars">★★★</span><span id="time">0:00</span> <span id="beatlbl">left</span></div><div id="money">$0</div></div>
-<div class="hud panel" id="goal"><svg viewBox="0 0 48 48" fill="none" stroke="#ffe08a" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path id="navarrow" d=""/></svg><div><b id="navdist"></b><span id="navroad"></span><small id="navto"></small></div></div>
+<div class="hud panel" id="stats"><div id="beat" title="Time left for this many stars"><span id="beatstars">★★★</span><span id="time">0:00</span> <span id="beatlbl">left</span></div><div id="lavagap" hidden></div><div id="money">$0</div></div>
+<div class="hud panel" id="goal"><svg viewBox="0 0 48 48" fill="none" stroke="#ffe08a" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path id="navarrow" d=""/></svg><div><b id="navdist"></b><span id="navroad"></span><small class="to"><span id="navto"></span><span id="navleft"></span></small></div></div>
 <div class="hud panel" id="urge"><div class="row"><span>Urge to go</span><span id="urgepct">0%</span></div><div id="urgebar"><div id="urgefill"></div></div><div class="fx" id="urgefx"></div><div style="font:800 13px Nunito" id="inv"></div></div>
 <div class="hud" id="kids"><div class="say" id="kidsay"></div></div>
 <div class="hud" id="toasts"></div>
@@ -217,8 +222,8 @@ body.touch.portrait .row3{grid-template-columns:1fr 1fr}body.touch.portrait .row
       <label class="chk"><input type="checkbox" id="urgeOn"> Keep the urge meter on (bathroom emergencies)</label></div>
   </div>
   <label id="carsLbl">Vehicle</label><div id="cars" role="radiogroup" aria-labelledby="carsLbl"></div>
-  <details class="fold"><summary>🎮 How to play</summary>
-  <p class="touchhelp">◀ ▶ steer on the left, GAS and BRAKE on the right. Other buttons show up when you need them, and the one you need most turns yellow. <b>Tap the map</b> to zoom it: C = shop, FIX = repairs, WC = toilet. Tap the yellow box to use a toilet or shop. <b>Turn your phone sideways</b> for the best view.</p>
+  <details class="fold" id="how"><summary>🎮 How to play</summary>
+  <p class="touchhelp">◀ ▶ steer on the left, GAS and BRAKE on the right. Other buttons show up when you need them, and the one you need most turns yellow. <b>Tap the map</b> to zoom it: C = shop, FIX = repairs, WC = toilet. Tap the yellow box to use a toilet or shop. In Free roam, the pause menu starts Floor is lava. <b>Turn your phone sideways</b> for the best view.</p>
   <div class="keys">
     <kbd>W A S D / Arrows</kbd><span>Drive and steer</span>
     <kbd>Space</kbd><span>Handbrake (drift)</span>
@@ -228,6 +233,7 @@ body.touch.portrait .row3{grid-template-columns:1fr 1fr}body.touch.portrait .row
     <kbd>F</kbd><span>Stop and hold to duct-tape the car (free, up to 70%)</span>
     <kbd>G</kbd><span>GPS to the nearest repair shop (gas station)</span>
     <kbd>B</kbd><span>During Code Brown: skip the toilet and race to the destination (press again for the toilet)</span>
+    <kbd>X</kbd><span>Floor is lava: say no in the first 12 seconds (L starts it in Free roam)</span>
     <kbd>J / K</kbd><span>Fistfight: punch / hold to block</span>
     <kbd>M</kbd><span>Zoom the minimap out (great for exploring)</span>
     <kbd>C</kbd><span>Camera</span> <kbd>V</kbd><span>Rear-view mirror on/off</span> <kbd>R</kbd><span>Back onto the road</span> <kbd>N</kbd><span>Sound on/off</span> <kbd>P</kbd><span>Pause</span>
@@ -242,7 +248,7 @@ body.touch.portrait .row3{grid-template-columns:1fr 1fr}body.touch.portrait .row
   </details>
   <p style="font-size:13px;opacity:.7;margin-top:12px">Map data © OpenStreetMap contributors and Overture Maps Foundation. Roads, buildings, trees and hills from the CT GIS Office, NOAA and USGS lidar surveys. Aerial photos: USDA NAIP via USGS The National Map. Cars by Kenney (CC0); kart, e-bike, bus and motorhome made for this game. Store names are parodies.</p>
  </div>
- <div class="gorow"><button id="go">Start the trip</button><div id="trip" aria-live="polite"></div></div>
+ <div class="gorow"><button id="go">Start the trip</button><div id="trip" aria-live="polite"></div><button type="button" id="howGo" class="alt" aria-label="How to play">?</button></div>
 </div></div>
 
 <div id="bigalert"><b></b><span></span></div>

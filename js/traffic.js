@@ -104,10 +104,12 @@ function textSprite(text, bg = '#d11', fg = '#fff', w = 512) {
   sp.scale.set(w / 100, 1.3, 1); sp.renderOrder = 10; return sp;
 }
 
+const FLOATS = ['Is this normal?', 'My tires!', 'Hot! Hot! Hot!', 'I just waxed it!', 'Not again.'];
 export class Traffic {
   constructor(scene, world, game) {
     this.scene = scene; this.world = world; this.game = game;
     this.cars = []; this.jams = []; this.works = []; this.cones = []; this.shakes = [];
+    this.lava = -1e9; this.quiet = false; // lava height and calm streets, set by the lava game
     this.target = 28; this.jamTimer = 18; this.workTimer = 6;
   }
   clear() {
@@ -150,6 +152,7 @@ export class Traffic {
 
   // ----- events -----
   maybeJam(dt, player, route) {
+    if (this.quiet) return; // no jams, road work or new angry drivers while the floor is lava
     this.jamTimer -= dt; if (this.jamTimer > 0 || !route) return;
     this.jamTimer = 22 + Math.random() * 18;
     const pt = pointAhead(route, player, 260 + Math.random() * 260); if (!pt) return;
@@ -161,9 +164,9 @@ export class Traffic {
     this.game.toast(`Traffic ahead: ${reason}`, 'warn');
   }
   maybeWork(dt, player, route) {
-    this.workTimer -= dt;
+    if (!this.quiet) this.workTimer -= dt;
     for (const w of [...this.works]) if (Math.hypot(w.x - player.x, w.z - player.z) > 1600) this.removeWork(w);
-    if (this.workTimer > 0 || !route || this.works.length >= 3) return;
+    if (this.quiet || this.workTimer > 0 || !route || this.works.length >= 3) return;
     this.workTimer = 30 + Math.random() * 25;
     const pt = pointAhead(route, player, 350 + Math.random() * 700); if (!pt) return;
     const q = this.world.roadQuery(pt[0], pt[1], 20); if (!q || q.e.L < 50 || ['service', 'track'].includes(q.e.c)) return;
@@ -194,7 +197,7 @@ export class Traffic {
     return n;
   }
   addAnger(c, amt, why) {
-    if (c.state !== 'drive') return;
+    if (c.state !== 'drive' || this.quiet) return;
     c.anger += amt * (this.game.shiny?.() ? 0.5 : 1);
     if (c.anger >= 100 && this.cars.filter(k => k.state === 'rage').length < 3) this.startRage(c, why);
     else if (c.anger >= 40 && !c.bubble) this.bubble(c, ['Hey!!', 'Seriously?', 'HONK HONK', 'Unbelievable.'][Math.floor(Math.random() * 4)], '#f5a623', 2);
@@ -282,6 +285,10 @@ export class Traffic {
       }
       const gy = W.h(c.x, c.z); c.mesh.position.set(c.x, gy + 0.25, c.z); c.mesh.rotation.order = 'YXZ'; c.mesh.rotation.y = Math.atan2(c.hx, c.hz);
       c.mesh.rotation.x = -Math.atan((W.h(c.x + c.hx * 2, c.z + c.hz * 2) - W.h(c.x - c.hx * 2, c.z - c.hz * 2)) / 4);
+      if (this.lava > gy + 0.3) { // caught by the lava: the car floats like a toy boat until it drains
+        if (!c.float) { c.float = 1; if (dP < 90) this.bubble(c, FLOATS[Math.floor(Math.random() * FLOATS.length)], '#ff7a1a', 4); }
+        c.speed = 0; const t = performance.now() / 1000 + c.color; c.mesh.position.y = Math.max(gy + 0.25, this.lava - 0.35 + Math.sin(t * 1.7) * 0.12); c.mesh.rotation.x = Math.sin(t * 1.3) * 0.07; c.mesh.rotation.z = Math.cos(t * 1.1) * 0.08;
+      } else if (c.float) { c.float = 0; c.mesh.rotation.z = 0; }
       if (c.state === 'rage') c.mesh.userData.bodyMat.emissive.setHex(Math.sin(performance.now() / 90) > 0 ? 0x600000 : 0x100000);
     }
     // cones
