@@ -1073,7 +1073,7 @@ const QS = new URLSearchParams(location.search), LIVE = QS.get('from') && QS.get
       await world.load(null, src);
     } else await world.load(b => $('loadbytes').textContent = `${Math.round(b / 1024)} KB of road map`);
   } catch (e) {
-    $('loadbytes').innerHTML = esc(/^(The address|Could not find|Type an)/.test(e.message) ? e.message : 'Could not load the map: ' + e.message) + '<br><br><button onclick="location.reload()">Try again</button>' + (LIVE ? '<br><br>Play-anywhere needs the Road Trip website (it downloads live map data). <a href="?" style="color:#ffd54a">Back to East Hampton</a>' : ''); console.error(e); return;
+    $('loadbytes').innerHTML = esc(/^(The address|Could not find|Type an)/.test(e.message) ? e.message : 'Could not load the map: ' + e.message) + '<br><br><button onclick="location.reload()">Try again</button>' + (LIVE ? '<br><br>' + (/claude/.test(location.hostname) ? 'Play-anywhere needs the Road Trip website (it downloads live map data). ' : '') + '<a href="?" style="color:#ffd54a">Back to East Hampton</a>' : ''); console.error(e); return;
   }
   { const [lon, lat] = world.meta.origin; await world.ensureDem(world.dest[0].x, world.dest[0].z); weather = new Weather(lat, lon, world.hRaw(world.dest[0].x, world.dest[0].z)); world.warm = weather.cl.jan[1] > 48; $('selWhen').options[0].textContent = `Today (${new Date().toLocaleString('en-US', { month: 'long' })})`; }
   $('loadbytes').textContent = 'Loading 3D car models…';
