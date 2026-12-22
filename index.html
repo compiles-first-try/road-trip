@@ -36,7 +36,7 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 #money{color:#7dff9b}
 #speedo{bottom:14px;right:14px;text-align:right;width:220px}
 #spd{font:400 56px/1 Bungee}
-#spd small{font:800 16px Nunito}
+#spd small{font:800 16px Nunito}#wx{position:absolute;left:12px;top:10px;font:800 15px Nunito;white-space:nowrap}body.touch.compact #wx{left:8px;top:9px;font-size:12px}
 .bar{display:flex;align-items:center;gap:8px;font:800 13px Nunito;margin-top:4px}
 .bar span{width:52px;text-align:left}
 .bar i{flex:1;height:10px;border-radius:5px;background:#333;overflow:hidden;display:block}
@@ -85,11 +85,12 @@ kbd{font:900 13px Nunito;background:#fff;color:#111;border-radius:6px;padding:2p
 .item b{font-size:17px}.item small{display:block;opacity:.8;font-size:14px}
 .big{font:400 40px Bungee;color:#7fe3ff}
 #trip{font:800 15px/1.25 Nunito;color:#ffe08a;flex:1}
-.rcpt{background:#fdfbf3;color:#20242a;font:700 15px/1.35 'Courier New',ui-monospace,monospace;padding:14px 16px 20px;width:min(300px,100%);margin:0 auto;-webkit-mask:conic-gradient(from -45deg at bottom,#0000,#000 1deg 89deg,#0000 90deg) 50%/14px 100%;mask:conic-gradient(from -45deg at bottom,#0000,#000 1deg 89deg,#0000 90deg) 50%/14px 100%;font-variant-numeric:tabular-nums}
-.rcpt h3{font:400 22px Bungee;text-align:center;margin:0}.card .rcpt p{font:inherit;font-size:13px;text-align:center;margin:2px 0 6px}.card .rcpt .life{border-top:2px dashed #9a9a90;padding-top:6px;margin-top:6px}
-.rcpt div div{display:flex;align-items:baseline;gap:4px}.rcpt i{flex:1;min-width:10px;border-bottom:2px dotted #a9a99c}.rcpt b{white-space:nowrap}.rcpt .jokes{border-top:2px dashed #9a9a90;border-bottom:2px dashed #9a9a90;padding:6px 0;margin-bottom:6px}.rcpt .small{font-size:13px}
+.rcpt{background:#fdfbf3;color:#20242a;font:800 16px/1.45 Nunito;padding:14px 16px 20px;width:min(300px,100%);margin:0 auto;-webkit-mask:conic-gradient(from -45deg at bottom,#0000,#000 1deg 89deg,#0000 90deg) 50%/14px 100%;mask:conic-gradient(from -45deg at bottom,#0000,#000 1deg 89deg,#0000 90deg) 50%/14px 100%;font-variant-numeric:tabular-nums}
+.rcpt h3{font:400 22px Bungee;text-align:center;margin:0}.card .rcpt p{font:700 15px/1.35 Nunito;text-align:center;margin:2px 0 8px}.card .rcpt .life{border-top:2px dashed #9a9a90;padding-top:8px;margin:8px 0 0}
+.rcpt div div{display:flex;align-items:baseline;gap:4px}.rcpt i{flex:1;min-width:10px;border-bottom:2px dotted #a9a99c}.rcpt b{white-space:nowrap;font-weight:900}.rcpt .jokes{border-top:2px dashed #9a9a90;border-bottom:2px dashed #9a9a90;padding:6px 0;margin-bottom:6px}
 .endcols{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start}.endcols>div:first-child{flex:1 1 260px}.endcols>.rcpt{flex:0 1 300px}
-.endrow{display:flex;gap:10px;flex-wrap:wrap;position:sticky;bottom:-22px;background:#141a22;margin:10px -26px -22px;padding:10px 26px 16px}body.touch.compact .endrow{bottom:-14px;margin:8px -16px -14px;padding:8px 16px 12px}
+.endrow.wait button{opacity:.45}.endrow.more::before{content:'↓ more';position:absolute;top:-30px;left:8px;background:#ffe08a;color:#111;font:900 14px Nunito;padding:3px 12px;border-radius:12px;pointer-events:none}
+.endrow{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;position:sticky;bottom:-22px;background:#141a22;margin:10px -26px -22px;padding:10px 26px 16px}body.touch.compact .endrow{bottom:-14px;margin:8px -16px -14px;padding:8px 16px 12px}
 .stars{font:400 44px Bungee;color:#ffd34d;letter-spacing:6px}
 #loading{position:fixed;inset:0;z-index:6;display:flex;align-items:center;justify-content:center;flex-direction:column;background:#141a22;font:900 20px Nunito}
 #touch{position:fixed;inset:auto 0 0 0;z-index:4;display:none;justify-content:space-between;align-items:flex-end;gap:8px;padding:0 max(10px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));pointer-events:none}
@@ -128,6 +129,7 @@ body.inmenu .hud{display:none!important}
 body.touch .touchhelp{display:block;font-size:15px!important;background:#1d2631;border-radius:12px;padding:10px 12px}
 body.touch #menu .keys{display:none}
 body.touch{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;overscroll-behavior:none}
+#prompt small{display:block;font:800 .68em Nunito;opacity:.75;text-align:center}#prompt{text-align:center}
 body.touch #prompt{bottom:62px;font-size:16px;padding:8px 14px}
 /* phone in landscape: compact HUD that stays out of the thumbs' way */
 body.touch.compact #stats{top:6px;left:8px;font-size:13px;padding:4px 8px;border-radius:10px}
@@ -184,7 +186,7 @@ body.touch.portrait .row3{grid-template-columns:1fr 1fr}body.touch.portrait .row
 <div class="hud panel" id="urge"><div class="row"><span>Urge to go</span><span id="urgepct">0%</span></div><div id="urgebar"><div id="urgefill"></div></div><div class="fx" id="urgefx"></div><div style="font:800 13px Nunito" id="inv"></div></div>
 <div class="hud" id="kids"><div class="say" id="kidsay"></div></div>
 <div class="hud" id="toasts"></div>
-<div class="hud panel" id="speedo"><div id="spd">0<small> mph</small></div>
+<div class="hud panel" id="speedo"><span id="wx"></span><div id="spd">0<small> mph</small></div>
   <div class="bar"><span>Engine</span><i><b id="hEngine"></b></i></div>
   <div class="bar"><span>Tires</span><i><b id="hTires"></b></i></div>
   <div class="bar"><span>Body</span><i><b id="hBody"></b></i></div>
@@ -221,6 +223,7 @@ body.touch.portrait .row3{grid-template-columns:1fr 1fr}body.touch.portrait .row
     <div><label for="selMode">Mode</label><select id="selMode"><option value="trip">Road trip, A to B</option><option value="free">Free roam</option></select></div>
     <div class="trip"><label for="selA">A: Start</label><select id="selA"></select></div>
     <div class="trip"><label for="selB">B: Destination</label><select id="selB"></select></div>
+    <div><label for="selWhen">Season</label><select id="selWhen"><option value="today">Today</option><option value="spring">Spring</option><option value="summer">Summer</option><option value="fall">Fall</option><option value="winter">Winter</option></select></div>
     <div class="free wide" hidden><label for="streetIn">Start on this street</label>
       <input id="streetIn" list="streets" placeholder="e.g. Main Street" autocomplete="off">
       <datalist id="streets"></datalist>

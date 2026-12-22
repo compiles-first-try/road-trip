@@ -109,7 +109,7 @@ export class Traffic {
   constructor(scene, world, game) {
     this.scene = scene; this.world = world; this.game = game;
     this.cars = []; this.jams = []; this.works = []; this.cones = []; this.shakes = [];
-    this.lava = -1e9; this.quiet = false; // lava height and calm streets, set by the lava game
+    this.pace = 1; this.lava = -1e9; this.quiet = false; // lava height and calm streets, set by the lava game
     this.target = 28; this.jamTimer = 18; this.workTimer = 6;
   }
   clear() {
@@ -210,6 +210,11 @@ export class Traffic {
     this.game.toast(`ROAD RAGE! The ${c.name} you ${why} is coming for you!`, 'bad');
     this.game.sfx('rage'); this.game.kidSay('rage');
   }
+  // the lava starts: cars still far off that would come head-on down the way out are gone, the ones in sight stay
+  clearAhead(route, player) {
+    const at = [100, 200, 300, 400, 500, 600, 700].map(d => [pointAhead(route, player, d), pointAhead(route, player, d + 15)]).filter(a => a[0] && a[1]);
+    for (const c of [...this.cars]) { if (Math.hypot(c.x - player.x, c.z - player.z) < 110) continue; const n = at.find(([a]) => Math.hypot(a[0] - c.x, a[1] - c.z) < 60); if (n && (n[1][0] - n[0][0]) * c.hx + (n[1][1] - n[0][1]) * c.hz < 0) this.remove(c); }
+  }
   bubble(c, text, bg, t) {
     if (c.bubble) c.mesh.remove(c.bubble);
     c.bubble = textSprite(text, bg); c.bubble.position.set(0, 3.6, 0); c.mesh.add(c.bubble); c.bubbleT = t;
@@ -222,11 +227,11 @@ export class Traffic {
     this.maybeJam(dt, player, route); this.maybeWork(dt, player, route);
     // spawn
     let tries = 4;
-    while (this.cars.length < this.target && tries-- > 0) {
-      let ei, s;
+    while (this.cars.length < (this.quiet ? this.target * 0.6 : this.target) && tries-- > 0) {
+      let ei, s, along = null;
       if (route && Math.random() < 0.5) {
         const pt = pointAhead(route, player, 120 + Math.random() * 380); if (!pt) continue;
-        const q = W.roadQuery(pt[0], pt[1], 15); if (!q) continue; ei = q.ei; s = q.s;
+        const q = W.roadQuery(pt[0], pt[1], 15); if (!q) continue; ei = q.ei; s = q.s; if (this.quiet) along = pointAhead(route, { x: pt[0], z: pt[1] }, 15);
       } else {
         const near = W.edgesNear(player.x, player.z, 360); if (!near.length) break;
         ei = near[Math.floor(Math.random() * near.length)]; s = Math.random() * W.edges[ei].L;
@@ -234,7 +239,7 @@ export class Traffic {
       const e = W.edges[ei]; if (['service', 'track'].includes(e.c) && Math.random() < 0.85) continue;
       const p = W.pointOnEdge(e, s, 1); const d = Math.hypot(p.x - player.x, p.z - player.z);
       if (d < 110 || d > 480) continue;
-      const dir = Math.random() < .5 ? 1 : -1; this.spawnOn(ei, dir > 0 ? s : e.L - s, dir, CLASS_SPEED[e.c] * 0.8);
+      const dir = along ? ((along[0] - p.x) * p.dx + (along[1] - p.z) * p.dz >= 0 ? 1 : -1) : Math.random() < .5 ? 1 : -1; this.spawnOn(ei, dir > 0 ? s : e.L - s, dir, CLASS_SPEED[e.c] * 0.8);
     }
     const inJam = (x, z) => this.jams.some(j => (x - j.x) ** 2 + (z - j.z) ** 2 < j.r * j.r);
     for (const c of [...this.cars]) {
@@ -245,19 +250,26 @@ export class Traffic {
       c.missCool -= dt; c.yieldT -= dt;
       if (c.state === 'drive') {
         const e = W.edges[c.ei];
-        let target = (e.s ? e.s * 0.447 : CLASS_SPEED[e.c]) * (0.85 + (c.color % 7) * 0.03);
+        let target = (e.s ? e.s * 0.447 : CLASS_SPEED[e.c]) * (0.85 + (c.color % 7) * 0.03) * this.pace; // careful in bad weather
         if (inJam(c.x, c.z)) target = 0;
         const wk = this.works.find(w => w.ei === c.ei && c.s > (c.dir > 0 ? w.s0 : e.L - w.s1) - 15 && c.s < (c.dir > 0 ? w.s1 : e.L - w.s0)); if (wk) target = Math.min(target, 4);
         if (c.yieldT > 0) target = Math.min(target, 4);
         // look ahead for cars and the player
-        let blockedByPlayer = false;
-        const check = (ox, oz, isPlayer) => {
+        let blockedByPlayer = false, tie = false; // tie: held up by a car from another direction, which may be waiting for this one
+        const check = (ox, oz, isPlayer, o) => {
           const dx = ox - c.x, dz = oz - c.z, ahead = dx * c.hx + dz * c.hz; if (ahead <= 0 || ahead > 18) return;
           const lat = Math.abs(-dx * c.hz + dz * c.hx); if (lat > 2.0) return;
           target = Math.min(target, Math.max(0, (ahead - 6.5) * 1.1)); if (isPlayer && ahead < 10) blockedByPlayer = true;
+          if (o && ahead < 9 && !o.wreck && o.hx * c.hx + o.hz * c.hz < 0.7 && !inJam(o.x, o.z)) tie = true;
         };
-        for (const o of this.cars) if (o !== c && Math.abs(o.x - c.x) < 20 && Math.abs(o.z - c.z) < 20) check(o.x, o.z, false);
+        let turn = true; // one car at a time breaks a tie
+        for (const o of this.cars) if (o !== c && Math.abs(o.x - c.x) < 20 && Math.abs(o.z - c.z) < 20) { if (!(c.passT > 0)) check(o.x, o.z, false, o); if (o.passT > 0) turn = false; }
         check(player.x, player.z, true);
+        c.passT = Math.max(0, (c.passT || 0) - dt); c.backT = Math.max(0, (c.backT || 0) - dt);
+        const nose = blockedByPlayer && player.fx * c.hx + player.fz * c.hz < 0.3; // face to face with the player
+        c.still = c.speed < 0.6 && (tie || nose) ? (c.still || 0) + dt : 0;
+        if (c.still > 2) { if (nose) { c.backT = 2.2; c.still = 0; } else if (turn) { c.passT = 3.5; c.still = 0; } }
+        if (c.backT > 0 && !this.cars.some(o => { if (o === c) return false; const dx = o.x - c.x, dz = o.z - c.z, b = -dx * c.hx - dz * c.hz; return b > 0 && b < 8 && Math.abs(-dx * c.hz + dz * c.hx) < 2; })) target = c.s > 6 ? -3 : 0;
         if (blockedByPlayer && player.speed < 2) { c.blocked += dt; if (c.blocked > 3) { c.blocked = 0; this.addAnger(c, 25, 'blocked'); this.game.sfx('honkNPC', dP); } }
         const a = target - c.speed; c.speed += Math.max(-9 * dt, Math.min(3 * dt, a));
         c.s += c.speed * dt;

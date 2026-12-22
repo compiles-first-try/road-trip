@@ -1,6 +1,8 @@
 // Road Trip: East Hampton — game loop, player car, poop meter, shops, HUD.
 import * as THREE from 'three';
-import { skyMaterial, uT, SUN_DIR, HORIZON, setSimple } from './gfx.js';
+import { skyMaterial, uT, SUN_DIR, HORIZON, setSimple, setLeaves } from './gfx.js';
+import { Weather } from './weather.js';
+import { Precip } from './precip.js';
 import { World, SPECIAL } from './world.js';
 import { Traffic, makeCarMesh, pointAhead, carCircles, loadCarModels, hasModel, CAR_MODELS } from './traffic.js';
 import { TRAIL_KIND } from './trails.js';
@@ -73,10 +75,11 @@ const KIDS = {
 const DEFAULT_PROFILE = { money: 50, owned: ['minivan'], car: 'minivan', upg: { engine: 0, tires: 0, armor: 0, seat: 0 }, inv: { mints: 1, fiber: 0, stopit: 0 }, best: {} };
 
 let profile = loadProfile();
-function loadProfile() { try { const p = JSON.parse(localStorage.getItem('roadrage.profile')); if (p && p.owned) return { ...structuredClone(DEFAULT_PROFILE), ...p }; } catch (e) { } return structuredClone(DEFAULT_PROFILE); }
+function mendProfile(p) { p.owned = p.owned.filter(k => CARS[k]); if (!p.owned.includes('minivan')) p.owned.unshift('minivan'); if (!p.owned.includes(p.car)) p.car = 'minivan'; return p; } // a car this version doesn't know must not stop the game
+function loadProfile() { try { const p = JSON.parse(localStorage.getItem('roadrage.profile')); if (p && Array.isArray(p.owned)) { for (const k of ['best', 'upg', 'inv']) if (!p[k] || typeof p[k] !== 'object') delete p[k]; return mendProfile({ ...structuredClone(DEFAULT_PROFILE), ...p }); } } catch (e) { } return structuredClone(DEFAULT_PROFILE); }
 function saveProfile() { try { localStorage.setItem('roadrage.profile', JSON.stringify(profile)); } catch (e) { } }
 window.claude?.hot?.snapshot?.(() => ({ profile }));
-if (window.claude?.hot?.ready) window.claude.hot.ready(d => { if (d?.profile?.owned) { profile = d.profile; refreshMenu?.(); } });
+if (window.claude?.hot?.ready) window.claude.hot.ready(d => { if (d?.profile?.owned) { profile = mendProfile(d.profile); refreshMenu?.(); } });
 
 // ---------------- three ----------------
 const TOUCH = matchMedia('(pointer:coarse)').matches || ('ontouchstart' in window && !matchMedia('(any-pointer:fine)').matches) || /[?&]touch/.test(location.search);
@@ -91,7 +94,7 @@ scene.fog = new THREE.Fog(HORIZON, TOUCH ? 300 : 450, TOUCH ? 2600 : 4800);
 const camera = new THREE.PerspectiveCamera(62, 1, 0.5, 9000);
 const sky = new THREE.Mesh(new THREE.SphereGeometry(8000, 32, 16), skyMaterial()); sky.renderOrder = 9; /* drawn last, only where nothing covers it */ sky.frustumCulled = false; scene.add(sky);
 // lighting: low hemisphere fill + strong low-angle sun so slopes read as light and shade
-scene.add(new THREE.HemisphereLight(0xdbe9ff, 0x5c6644, 1.35));
+const hemi = new THREE.HemisphereLight(0xdbe9ff, 0x5c6644, 1.35); scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff0d8, 2.7); sun.position.copy(SUN_DIR).multiplyScalar(400); scene.add(sun); scene.add(sun.target);
 if (SHADOWS) { sun.castShadow = true; const sc = sun.shadow.camera; sun.shadow.mapSize.set(2048, 2048); sc.left = sc.bottom = -90; sc.right = sc.top = 90; sc.near = 10; sc.far = 900; sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6; }
 function resize() {
@@ -107,6 +110,8 @@ const world = new World(scene); world.setTouch(TOUCH); world.shadows = SHADOWS;
 const game = { toast, sfx, kidSay, nearMiss, coneHit, splat, addMoney, brawl, shiny: () => S && S.shinyT > 0, get phys() { return PHYS; } };
 const grass = new Grass(scene, world, { touch: TOUCH, shadows: SHADOWS });
 const traffic = new Traffic(scene, world, game);
+const precip = new Precip(scene, TOUCH);
+let weather = null; // made once the map (and so the place) is known
 const encounter = new Encounter(game);
 const lava = new Lava(scene, world);
 const tally = new Tally(() => profile); // what goes on the trip receipt
@@ -175,8 +180,11 @@ let routeMesh = null;
 function drawRoute() {
   if (routeMesh) { scene.remove(routeMesh); routeMesh.geometry.dispose(); routeMesh = null; }
   if (!S.route) return;
-  const raw = S.route.pts, pts = [raw[0]], pos = [];
-  for (let i = 1; i < raw.length; i++) { const [x1, z1] = raw[i - 1], [x2, z2] = raw[i], n = Math.ceil(Math.hypot(x2 - x1, z2 - z1) / 6); for (let k = 1; k <= n; k++) pts.push([x1 + (x2 - x1) * k / n, z1 + (z2 - z1) * k / n]); }
+  const raw = S.route.pts, mid = [raw[0]], pos = [], W = []; let si = 0, left = 0; // W = how far right of the centre line each point lies: the middle of the lane, like traffic
+  const st = S.route.steps || [], laneOf = k => { const e = st[k] && world.edges[st[k].e]; return e ? Math.min(3.2, e.w / 4 + 0.1) : 0; }; left = st.length ? world.edges[st[0].e].p.length - 1 : 1e9; W.push(laneOf(0));
+  for (let i = 1; i < raw.length; i++) { while (i > left && si < st.length - 1) left += world.edges[st[++si].e].p.length - 1; const [x1, z1] = raw[i - 1], [x2, z2] = raw[i], n = Math.ceil(Math.hypot(x2 - x1, z2 - z1) / 6); for (let k = 1; k <= n; k++) { mid.push([x1 + (x2 - x1) * k / n, z1 + (z2 - z1) * k / n]); W.push(laneOf(si)); } }
+  const pts = mid.map((p, i) => { const a = mid[Math.max(0, i - 1)], b = mid[Math.min(mid.length - 1, i + 1)], dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz) || 1, w = (W[Math.max(0, i - 1)] + W[i] + W[Math.min(W.length - 1, i + 1)]) / 3; return [p[0] - dz / l * w, p[1] + dx / l * w]; });
+  S.route.lane = pts;
   drawRoute.ver = world.demVer; const Y = (x, z) => world.h(x, z) + 0.42;
   for (let i = 1; i < pts.length; i++) {
     const [x1, z1] = pts[i - 1], [x2, z2] = pts[i]; let dx = x2 - x1, dz = z2 - z1; const l = Math.hypot(dx, dz) || 1; const nx = -dz / l * 0.7, nz = dx / l * 0.7;
@@ -184,7 +192,7 @@ function drawRoute() {
     pos.push(x1 - nx, y1, z1 - nz, x1 + nx, y1, z1 + nz, x2 + nx, y2, z2 + nz, x1 - nx, y1, z1 - nz, x2 + nx, y2, z2 + nz, x2 - nx, y2, z2 - nz);
   }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  routeMesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: S.phase === 'brown' ? 0xffb020 : S.phase === 'lava' ? 0xffffff : 0x35e0ff, transparent: true, opacity: S.phase === 'lava' ? 0.6 : 0.45, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 }));
+  routeMesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: S.phase === 'brown' ? 0xffb020 : S.phase === 'lava' ? 0x00d5ff : 0x35e0ff, transparent: true, opacity: S.phase === 'lava' ? 0.9 : 0.45, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 }));
   scene.add(routeMesh);
 }
 
@@ -402,31 +410,46 @@ function setupMenu() {
   names.unshift(...world.trails.names); // trails can be picked as a start too
   $('streets').innerHTML = names.map(n => `<option value="${esc(n)}">`).join('');
   $('selMode').onchange = () => { const free = $('selMode').value === 'free'; for (const e of document.querySelectorAll('.row3 .trip')) e.hidden = free; document.querySelector('.row3 .free').hidden = !free; $('go').textContent = free ? 'Start exploring' : 'Start the trip'; refreshMenu(); };
-  $('go').onclick = () => { initAudio(); goFullscreen(); if ($('selMode').value === 'free') startFree($('streetIn').value, $('urgeOn').checked, pick); else startTrip(+$('selA').value, +$('selB').value); };
+  $('go').onclick = () => { weather.roll($('selWhen').value); initAudio(); goFullscreen(); if ($('selMode').value === 'free') startFree($('streetIn').value, $('urgeOn').checked, pick); else startTrip(+$('selA').value, +$('selB').value); };
   refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu';
 }
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
 
 // time to beat for the trip A to B: 2 stars at par, 3 stars at 80 % of it
-const tripPar = (a, b) => (world.route(world.dest[a].node, world.dest[b].node)?.len || 3000) / 15;
+const tripPar = (a, b) => (world.route(world.dest[a].node, world.dest[b].node)?.len || 3000) / 15; // on dry roads
+function startWeather() { weather.begin(); weather.news(); }
+// the look of the weather: light, sky, haze, leaves. The surfaces read the same numbers by themselves
+const WX = { hz: new THREE.Color(), fair: new THREE.Color(HORIZON), dull: new THREE.Color(0x98a2aa), white: new THREE.Color(0xc3cbd2), g0: new THREE.Color(0x5c6644), g1: new THREE.Color(0x9aa5b4), b0: new THREE.Color(0x5a8848), b1: new THREE.Color(0x8a7a50), b2: new THREE.Color(0xd4dbe6) };
+function paintWeather() {
+  if (!weather) return; const w = weather, g = w.gloom, s = Math.min(w.sight, TOUCH ? 2600 : 4800), u = sky.material.uniforms;
+  WX.hz.copy(WX.fair).lerp(WX.dull, g).lerp(WX.white, Math.max(w.flakes, w.fog) * 0.8); scene.fog.color.copy(WX.hz); scene.background.copy(WX.hz); u.hor.value.copy(WX.hz); u.mist.value = Math.max(w.fog, w.flakes * 0.7); u.top.value.setHex(0x3f78c4).lerp(WX.hz, g * 0.8);
+  scene.fog.far = s; scene.fog.near = Math.min(TOUCH ? 300 : 450, s * 0.06); sun.intensity = 2.7 * (1 - 0.95 * g); hemi.intensity = 1.35 * (1 + 0.32 * g); hemi.groundColor.copy(WX.g0).lerp(WX.g1, w.snow);
+  if (world.baseMesh) world.baseMesh.material.color.copy(WX.b0).lerp(WX.b1, w.dorm).lerp(WX.b2, Math.min(1, w.snow * 1.4)); setLeaves(w.leaf); precip.update(P.vx, P.vz);
+}
+const freshBoosts = () => { Object.assign(S, { shinyT: 0, cheerT: 0, comboT: 0, flatHold: 0, flipT: 0, hitCool: 0, lowWarned: false, flatWarned: false, lavaPaid: undefined, lavaWet: false }); releaseAll(); };
+// keep the cover on until the land around the car is built (6 s at most), so nobody starts on a bare, black field
+async function settle() {
+  const run = S.run, t0 = performance.now(), L = $('loading'); $('menu').style.display = 'none'; S.mode = 'settle'; L.firstElementChild.textContent = 'Laying the road…'; $('loadbytes').textContent = `${weather.icon} ${Math.round(weather.temp)}°F`; L.style.display = 'flex';
+  while (!world.ready(P.x, P.z) && performance.now() - t0 < 6000 && run === S.run) { world.update(P.x, P.z, P.x, P.z); await new Promise(r => setTimeout(r, 120)); }
+  L.style.display = 'none'; releaseAll(); S.mode = 'drive';
+}
 async function startTrip(a, b) {
   await world.ensureDem(world.dest[a].x, world.dest[a].z);
-  S.ride = null; S.A = a; S.B = b; S.par = tripPar(a, b); S.stars = 3; const A = world.dest[a];
+  S.ride = null; S.A = a; S.B = b; startWeather(); S.par = tripPar(a, b) / weather.pace; S.stars = 3; const A = world.dest[a];
   stopLava(); Object.assign(S, { run: (S.run || 0) + 1, off: 0, lavaT: 60 + Math.random() * 60, free: false, urgeOn: true, t: 0, urge: 15, rateMult: 1, phase: 'trip', fiberT: 0, stopT: 0, coffeeT: 0, checkT: 0, smokeT: 0, breakT: 100 + Math.random() * 40, waterT: 0, earned: 0, miss: 0, combo: 0, warned40: false, accident: false });
   Object.assign(P, { engine: 100, tires: 100, body: 100, speed: 0, vx: 0, vz: 0 });
   traffic.clear(); for (const c of cash) scene.remove(c); cash = []; resetClocks();
-  tally.reset(); tally.add('trips'); tally.state(world.dest[a].st || (LIVE ? '' : 'Connecticut')); saveProfile();
+  freshBoosts(); tally.reset(); tally.add('trips'); tally.state(world.dest[a].st || (LIVE ? '' : 'Connecticut')); saveProfile();
   buildPlayer();
-  // place car at A facing along the first route edge
-  P.x = A.x; P.z = A.z;
+  // place car at A facing along the first route edge. The heading comes first: the GPS avoids U-turns, so an old heading could give another route
+  P.x = A.x; P.z = A.z; { const p0 = world.route(A.node, world.dest[b].node)?.pts, q0 = p0?.[Math.min(3, p0.length - 1)]; P.ang = q0 ? Math.atan2(q0[0] - P.x, q0[1] - P.z) : 0; P.fx = Math.sin(P.ang); P.fz = Math.cos(P.ang); }
   backToTrip();
   const first = S.route?.pts[Math.min(3, S.route.pts.length - 1)];
   if (first) P.ang = Math.atan2(first[0] - P.x, first[1] - P.z);
   // urge tuned so Code Brown hits around 45-55% of the trip
   const expected = (S.route?.len || 3000) / 17; S.urgeRate = clamp((60 - 15) / (0.5 * expected), 0.12, 0.5);
   world.update(P.x, P.z, P.x, P.z);
-  $('menu').style.display = 'none'; S.mode = 'drive';
-  
+  await settle();
   toast(`Go! ${fmtT(S.par * 0.8)} for 3 stars`, 'good'); kidSay('idle');
 }
 
@@ -439,18 +462,19 @@ async function startFree(street, urgeOn, car) {
   if (!es.length) es = world.edges.filter(e => e.n === 'Main Street');
   if (!es.length) es = world.edges.filter(e => e.n && world.main[e.a]);
   const e = es.sort((a, b) => b.L - a.L)[0], p = world.pointOnEdge(e, e.L / 2, 1); if (tw) { const i = Math.max(1, Math.floor(tw.p.length / 2)), [a, b] = [tw.p[i - 1], tw.p[i]], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; Object.assign(p, { x: a[0], z: a[1], dx: (b[0] - a[0]) / l, dz: (b[1] - a[1]) / l }); } const off = tw ? 0 : e.w / 4; await world.ensureDem(p.x, p.z);
-  stopLava(); Object.assign(S, { run: (S.run || 0) + 1, off: 0, t: 0, urge: 10, urgeRate: urgeOn ? 0.16 : 0, urgeOn, rateMult: 1, phase: 'trip', free: true, fiberT: 0, stopT: 0, coffeeT: 0, checkT: 0, smokeT: 0, breakT: 60 + Math.random() * 40, waterT: 0, earned: 0, miss: 0, combo: 0, warned40: false, accident: false, route: null, goal: null, toiletTarget: null });
+  startWeather(); stopLava(); Object.assign(S, { run: (S.run || 0) + 1, off: 0, t: 0, urge: 10, urgeRate: urgeOn ? 0.16 : 0, urgeOn, rateMult: 1, phase: 'trip', free: true, fiberT: 0, stopT: 0, coffeeT: 0, checkT: 0, smokeT: 0, breakT: 60 + Math.random() * 40, waterT: 0, earned: 0, miss: 0, combo: 0, warned40: false, accident: false, route: null, goal: null, toiletTarget: null });
   Object.assign(P, { engine: 100, tires: 100, body: 100, speed: 0, vx: 0, vz: 0, x: p.x - p.dz * off, z: p.z + p.dx * off, ang: Math.atan2(p.dx, p.dz) });
   traffic.clear(); for (const c of cash) scene.remove(c); cash = []; resetClocks(); drawRoute();
-  tally.reset(); tally.state(world.dest[0].st || (LIVE ? '' : 'Connecticut'));
+  freshBoosts(); tally.reset(); tally.state(world.dest[0].st || (LIVE ? '' : 'Connecticut'));
   buildPlayer(); world.update(P.x, P.z, P.x, P.z);
-  $('menu').style.display = 'none'; S.mode = 'drive'; 
+  await settle();
   toast(`${tw ? tw.n : e.n}. ${TOUCH ? 'Tap the map' : 'Press M'} to zoom it out.`, 'good');
 }
 
 // ---------------- modal (shops / garage / end) ----------------
-function openModal(html, onBind, lock) { // lock: Escape does nothing, a button must be pressed
-  S.lock = !!lock; S.paused = false; $('modalcard').innerHTML = html; $('modal').style.display = 'flex'; S.mode = 'modal'; onBind && onBind(); $('modalcard').querySelector('button')?.focus(); }
+function openModal(html, onBind, lock, calm) { // calm: nothing is focused, so a stray key press does nothing
+  // lock: Escape does nothing, a button must be pressed
+  S.lock = !!lock; S.paused = false; $('modalcard').innerHTML = html; $('modal').style.display = 'flex'; S.mode = 'modal'; onBind && onBind(); $('modalcard').scrollTop = 0; if (!calm) $('modalcard').querySelector('button')?.focus(); }
 function closeModal() { $('modal').style.display = 'none'; if (S.mode === 'modal') S.mode = 'drive'; if (S.phase === 'repair' && Math.min(P.engine, P.tires, P.body) > 90) backToTrip(); }
 function shopHTML(sp) {
   const kind = sp.k, toilet = SPECIAL[kind].toilet;
@@ -519,29 +543,33 @@ function useToilet(sp) {
   }, 100);
 }
 const receipt = () => tally.html({ from: S.free ? '' : world.dest[S.A].name, to: S.free ? '' : world.dest[S.B].name, earned: S.earned, free: S.free });
-function showReceipt() { saveProfile(); openModal(`${receipt()}<div class="endrow"><button data-a="b">Back</button></div>`, () => { $('modalcard').onclick = e => { if (e.target.closest('button')) pause(); }; }); S.paused = true; }
+// a small arrow while part of the receipt is still hidden below
+function moreBelow() { const c = $('modalcard'), r = c.querySelector('.endrow'), f = () => r.classList.toggle('more', c.scrollHeight - c.clientHeight - c.scrollTop > 12); c.onscroll = f; f(); }
+function showReceipt() { saveProfile(); openModal(`${receipt()}<div class="endrow"><button data-a="b">Back</button></div>`, () => { $('modalcard').onclick = e => { if (e.target.closest('button')) pause(); }; moreBelow(); }); S.paused = true; }
 function endTrip(win) {
-  stopLava(); S.mode = 'end'; if (win) { tally.add('finished'); tally.state(world.dest[S.B].st); } saveProfile();
+  const beat = win && lava.on && !lava.out; stopLava(); S.mode = 'end'; if (win) { tally.add('finished'); tally.state(world.dest[S.B].st); } saveProfile();
   const par = S.par;
   let h;
   if (win) {
     const T = tripTime(), stars = T <= par * 0.8 ? 3 : T <= par ? 2 : 1, bonus = 60 * stars;
     addMoney(bonus);
     const key = (LIVE ? `${LIVE.from}>${LIVE.to} ` : '') + S.A + '-' + S.B, best = profile.best[key]; if (!best || T < best) profile.best[key] = T; saveProfile();
-    h = `<h2>${S.accident ? 'Made it… eventually' : 'You made it!'}</h2><p>${esc(world.dest[S.B].name)}. ${S.accident ? 'Nobody will ever talk about this.' : 'Clean pants. Happy kids.'}</p>
+    h = `<h2>${S.accident ? 'Made it… eventually' : 'You made it!'}</h2><p>${esc(world.dest[S.B].name)}. ${S.accident ? 'Nobody will ever talk about this.' : beat ? 'Home before the lava. Happy kids.' : 'Clean pants. Happy kids.'}</p>
       <div class="stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div>
-      <div class="keys"><b>Time</b><span class="big">${fmtT(T)}</span><b>Target</b><span>${fmtT(par)} or less for 2 stars, ${fmtT(par * 0.8)} for 3</span><b>Best</b><span>${fmtT(profile.best[key])}</span><b>Bonus</b><span>$${bonus} for finishing</span></div>`;
+      <div class="keys"><b>Time</b><span class="big">${fmtT(T)}</span><b>Goal</b><span>${stars === 3 ? 'Top score!' : `${fmtT(stars === 2 ? par * 0.8 : par)} for ${stars + 1} stars`}</span><b>Best</b><span>${fmtT(profile.best[key])}</span><b>Bonus</b><span>$${bonus} for finishing</span></div>`;
   } else {
-    h = `<h2>Code Brown</h2><p>You didn't make it to a toilet. The kids are fine (they're immune). The minivan… needs a deep clean. <br><b>Upside:</b> if an angry driver wants to fight you now, ${TOUCH ? 'tap' : 'press <b>L</b> or click'} 💩 to stink-bomb him until he backs off.</p>`;
+    h = `<h2>Code Brown</h2><p>Too late! The kids are fine. The seat is not.</p><p><b>Good news:</b> angry drivers hate the smell. In a fight, ${TOUCH ? 'tap' : 'press <b>L</b> or click'} 💩.</p>`;
   }
   openModal(`<div class="endcols"><div>${h}</div>${receipt()}</div><div class="endrow"><button data-a="rerun">Drive it again</button>${win ? '' : '<button data-a="keep" class="alt">Keep driving in shame</button>'}<button data-a="again" class="alt">New trip</button></div>`, () => {
+    // the player may still be steering or honking when this opens: ignore presses for a moment
+    const row = $('modalcard').querySelector('.endrow'), t0 = performance.now(); row.classList.add('wait'); setTimeout(() => row.classList.remove('wait'), 1200); moreBelow();
     $('modalcard').onclick = e => {
-      const b = e.target.closest('button'); if (!b) return;
-      if (b.dataset.a === 'keep') { S.accident = true; S.urge = 0; S.rateMult = 0.4; $('modal').style.display = 'none'; S.mode = 'drive'; if (S.phase === 'brown') backToTrip(); }
+      const b = e.target.closest('button'); if (!b || performance.now() - t0 < 1200) return;
+      if (b.dataset.a === 'keep') { S.accident = true; S.urge = 0; S.rateMult = 0.4; $('modal').style.display = 'none'; S.mode = 'drive'; if (S.phase === 'brown' || S.phase === 'lava') backToTrip(); }
       if (b.dataset.a === 'rerun') { b.disabled = true; $('modal').style.display = 'none'; startTrip(S.A, S.B); return; }
       if (b.dataset.a === 'again') { $('modal').style.display = 'none'; refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu'; }
     };
-  }, true);
+  }, true, true);
 }
 const toggleMirror = () => { profile.mirror = profile.mirror === false; mirror.dirty = true; saveProfile(); }, mirrorLabel = () => 'Mirror: ' + (profile.mirror === false ? 'off' : 'on');
 function pause() { openModal(`<h2>Paused</h2><p>Urge is paused too. Lucky.</p><button data-a="r">Resume</button> <button class="alt" data-a="m">🪞 ${mirrorLabel()}</button> ${S.free && !lava.on ? '<button class="alt" data-a="l">🌋 Floor is lava</button> ' : ''}<button class="alt" data-a="t">🧾 Receipt</button> <button class="alt" data-a="q">Quit trip</button>`, () => { $('modalcard').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.a === 'm') { toggleMirror(); b.textContent = '🪞 ' + mirrorLabel(); return; } if (b.dataset.a === 't') return showReceipt(); if (b.dataset.a === 'l') { closeModal(); callLava(true); return; } if (b.dataset.a === 'r') closeModal(); else { stopLava(); saveProfile(); $('modal').style.display = 'none'; refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu'; } }; }); S.paused = true; }
@@ -619,7 +647,8 @@ let nearSpecial = null, lastStream = 0, lastMini = 0, lastRouteCheck = 0;
 // S.t restarts at 0 each new game, so timers keyed to it must restart too (otherwise nothing streams in until the clock passes the last game's time)
 function resetClocks() { lastStream = -1; lastRouteCheck = 0; }
 function update(dt) {
-  S.t += dt; const st = carStat();
+  S.t += dt; const st = carStat(); weather.step(dt); traffic.pace = weather.pace; const news = S.phase !== 'lava' && weather.news(); if (news) toast(...news);
+  const gr = weather.grip(profile.upg.tires); // 1 on a dry road, about half in deep snow
   // --- input
   const thr = keys['w'] || keys['arrowup'] ? 1 : 0, brk = keys['s'] || keys['arrowdown'] ? 1 : 0;
   const steerIn = (keys['a'] || keys['arrowleft'] ? 1 : 0) - (keys['d'] || keys['arrowright'] ? 1 : 0), hand = keys[' '];
@@ -639,8 +668,8 @@ function update(dt) {
   P.maxSpeed = eff;
   // --- engine force (punchy launch, strong brakes, quick reverse)
   const v0 = P.speed;
-  if (thr) P.speed += (P.speed < 0 ? 30 : st.accel * 0.95 * (1 - 0.85 * P.speed / eff)) * dt;
-  if (brk) P.speed -= (P.speed > 0.5 ? 9.5 : 6) * dt;
+  if (thr) P.speed += (P.speed < 0 ? 30 * gr : st.accel * 0.95 * (0.4 + 0.6 * gr) * (1 - 0.85 * P.speed / eff)) * dt;
+  if (brk) P.speed -= (P.speed > 0.5 ? 9.5 * gr : 6) * dt;
   if (!thr && !brk) P.speed -= P.speed * 0.35 * dt + Math.sign(P.speed) * 0.8 * dt;
   if (P.speed > eff) P.speed -= (P.speed - eff) * 2.5 * dt;
   P.speed = clamp(P.speed, -12, 60);
@@ -649,13 +678,13 @@ function update(dt) {
   const spd = Math.abs(P.speed);
   let yaw = steer * st.turn * 2.6 * clamp(spd / 2.5, 0, 1) / (1 + spd / 34);
   if (P.tires < 20) yaw += 0.12 * clamp(spd / 10, 0, 1);
-  if (hand) yaw *= 1.7;
+  yaw *= 0.55 + 0.45 * gr; if (hand) yaw *= 1.7;
   if (PHYS) {
     // Rapier: real body + suspension; arcade layer sets forward speed + yaw rate while the wheels grip
     if (P.teleport) { P.teleport = false; PHYS.teleport(P.x, world.h(P.x, P.z) + 0.6, P.z, P.ang, P.speed); }
     PHYS.updateGround(P.x, P.z); PHYS.updateBuildings(P.x, P.z);
     PHYS.syncTraffic(traffic, P.x, P.z); PHYS.syncCones(traffic, P.x, P.z);
-    const grip = hand ? 2.2 : P.offroad ? st.grip * 0.8 : st.grip;
+    const grip = (hand ? 2.2 : P.offroad ? st.grip * 0.8 : st.grip) * gr * gr;
     // dv = this frame's engine/brake/drag change; physics adds it on top of its own speed even when a frame runs no physics step (high-fps screens).
     // hold = car stopped with no pedal: brakes hold it so it doesn't creep down hills by itself
     PHYS.step(dt, { dv: P.speed - v0, hold: !thr && !brk && Math.abs(v0) < 1.0, yaw: yaw * Math.sign(P.speed || 1), grip });
@@ -680,7 +709,7 @@ function update(dt) {
   } else {
   P.ang += yaw * dt * Math.sign(P.speed || 1);
   P.fx = Math.sin(P.ang); P.fz = Math.cos(P.ang);
-  const grip = hand ? 2.2 : P.offroad ? st.grip * 0.8 : st.grip;
+  const grip = (hand ? 2.2 : P.offroad ? st.grip * 0.8 : st.grip) * gr * gr;
   const k = 1 - Math.exp(-grip * dt);
   P.vx += (P.fx * P.speed - P.vx) * k; P.vz += (P.fz * P.speed - P.vz) * k;
   let nx = P.x + P.vx * dt, nz = P.z + P.vz * dt;
@@ -722,7 +751,7 @@ function update(dt) {
     if (S.waterT > 2.5) { resetToRoad(20); S.waterT = 0; toast('Towed out of the water. -$20', 'warn'); }
   } else S.waterT = 0;
   // --- damage states
-  if (P.body <= 0) { resetToRoad(40); P.body = 45; P.engine = Math.max(P.engine, 45); S.t += 20; toast('TOTALED! Tow truck: -$40 and +20 s', 'bad'); }
+  if (P.body <= 0) { resetToRoad(40); P.body = 45; P.engine = Math.max(P.engine, 45); S.t += 20; if (S.phase === 'lava') S.off += 20; toast('TOTALED! Tow truck: -$40 and +20 s', 'bad'); }
   // --- wear & breakdowns: semi-realistic, caused by how you drive (no random tire failures)
   const dist = spd * dt;
   tally.drive(dt, P.x, P.z, Math.hypot(P.vx, P.vz), S.phase === 'brown' || traffic.cars.some(c => c.state === 'rage' && Math.hypot(c.x - P.x, c.z - P.z) < 120));
@@ -760,7 +789,7 @@ function update(dt) {
     m.ring.rotation.y += dt;
   }
   const canRefuse = S.phase === 'lava' && lava.t < LAVA_HEAD && !lava.out; if (S.phase === 'lava') nearSpecial = null; $('prompt').style.display = nearSpecial || canRefuse ? 'block' : 'none'; document.body.classList.toggle('asking', !!nearSpecial || canRefuse);
-  if (canRefuse) $('prompt').textContent = `${TOUCH ? 'TAP' : 'Press X'}: "Don't make me turn this car around!"`;
+  if (canRefuse) $('prompt').innerHTML = `${TOUCH ? 'Skip lava' : 'X: Skip lava'}<small>"Don't make me turn this car around!"</small>`;
   if (nearSpecial) $('prompt').textContent = `${TOUCH ? 'TAP HERE' : 'Press E'}: ${nearSpecial.k === 'public' ? 'free toilet' : SPECIAL[nearSpecial.k].toilet ? 'toilet & shop' : nearSpecial.k === 'csv' ? 'drive-thru' : 'shop'} at ${nearSpecial.name}`;
   // --- goal reached?
   if (!S.free) {
@@ -770,7 +799,7 @@ function update(dt) {
   if (S.t - lastRouteCheck > 1) {
     lastRouteCheck = S.t;
     const at = routeAt(), bd = at ? at.d2 : Infinity;
-    if (S.goal && bd > 45 * 45 && spd > 3) { if (S.phase === 'lava') toast('Any high ground is safe!'); routeToGoal(); lastRouteCheck = S.t + 2; toast('Recalculating…'); }
+    if (S.goal && bd > 45 * 45 && spd > 3) { if (S.phase === 'lava') toast('Your own way? Any big hill is safe.'); routeToGoal(); lastRouteCheck = S.t + 2; toast('Recalculating…'); }
   }
   // --- streaming: around the car and 5 s ahead of where it's going
   if (S.t - lastStream > 0.4) { lastStream = S.t; world.update(P.x, P.z, P.x + P.vx * 5, P.z + P.vz * 5, TOUCH ? 520 : 650, TOUCH ? 800 : 950); }
@@ -787,14 +816,15 @@ function update(dt) {
 const tripTime = () => S.t - S.off; // lava time doesn't count
 let lavaBusy = false;
 async function callLava(asked) { // asked = the player started it (free roam)
+  if (asked && S.mode === 'drive' && !lava.on && (S.phase !== 'trip' || P.offroad)) { toast(S.phase === 'brown' ? 'Toilet first!' : S.phase === 'repair' ? 'Repairs first!' : 'Get on a road first.', 'warn'); return; }
   if (lava.on || lavaBusy || S.phase !== 'trip' || S.mode !== 'drive') return;
   lavaBusy = true; const run = S.run, st = carStat(), v = clamp(st.max * 0.5, 6, 11), plan = P.offroad ? null : await lava.find(P, v, S.free ? null : S.goal); lavaBusy = false;
   if (run !== S.run || S.phase !== 'trip' || S.mode !== 'drive') return;
   if (!plan || Math.hypot(plan.prof.x0 - P.x, plan.prof.z0 - P.z) > 60) { S.lavaT = 8; if (asked) toast('No high ground in reach here. Try another street.', 'warn'); return; }
-  S.lavaT = Infinity; S.lavaLeft = S.route ? routeRemaining() : 0; S.phase = 'lava'; lava.start(plan); traffic.quiet = true;
+  S.lavaT = Infinity; S.lavaLeft = S.route ? routeRemaining() : 0; S.phase = 'lava'; lava.start(plan); traffic.quiet = true; traffic.clearAhead(plan.route, P);
   for (const c of [...traffic.cars]) if (c.state === 'rage') traffic.remove(c);
   const [x, z] = world.nodes[plan.node]; S.goal = { name: lava.refugeName(plan), node: plan.node, x, z }; S.route = plan.route; drawRoute(); lastRouteCheck = S.t + 3;
-  sfx('rumble'); sfx('alarm'); kidSay('lava'); bigAlert('THE FLOOR IS LAVA!', 'Follow the line to high ground!', false);
+  sfx('rumble'); sfx('alarm'); kidSay('lava'); bigAlert('THE FLOOR IS LAVA!', 'Follow the blue line to high ground! Stay on the road.', false);
 }
 function refuseLava() { if (S.phase !== 'lava' || lava.t > LAVA_HEAD || lava.out) return; lava.finish('no'); endLava(); kidSay('lavano'); toast('"Don\'t make me turn this car around!"', 'good'); }
 function endLava() { // back to exactly what the family was doing
@@ -809,8 +839,8 @@ function updateLava(dt) {
   if (S.phase === 'lava') { S.off += dt; S.breakT = Math.max(S.breakT, 8); }
   const head = LAVA_HEAD - lava.t; if (head > 0 && head < 3.05 && Math.ceil(head) !== S.lavaTick) { S.lavaTick = Math.ceil(head); tone(330, 0.12, 'square', 0.06); }
   if (r === 'wet') { P.tires = Math.max(5, P.tires - dt * 3); S.smokeT = Math.max(S.smokeT, 0.4); if (!S.lavaWet) { S.lavaWet = true; sfx('splat'); toast('Lava! Get out of it!', 'bad'); kidSay('lavago'); } } else if (lava.cook <= 0) S.lavaWet = false; if (r === 'wet') tally.add('lavaSec', dt);
-  if (r === 'win') { tally.add('lavaWon'); const pay = 50; addMoney(pay); S.fiberT = Math.max(S.fiberT, 45); sfx('coin'); kidSay('lavawin'); bigAlert('YOU BEAT THE LAVA!', `+$${pay}. Happy kids: slower urge for 45 s.`, true); profile.lava = (profile.lava || 0) + 1; saveProfile(); endLava(); }
-  if (r === 'toast') { tally.add('lavaLost'); saveProfile(); sfx('flush'); kidSay('lavalose'); bigAlert('YOU\'RE TOAST!', `You lasted ${Math.round(lava.t)} seconds.`, true); P.speed *= 0.3; endLava(); }
+  if (r === 'win') { tally.add('lavaWon'); const again = S.free && S.t - (S.lavaPaid ?? -999) < 180, pay = again ? 10 : 50; S.lavaPaid = S.t; addMoney(pay); S.fiberT = Math.max(S.fiberT, 45); sfx('coin'); kidSay('lavawin'); bigAlert('YOU BEAT THE LAVA!', `${lava.left > 0 ? 'Safe! High enough. ' : ''}+$${pay}. Happy kids: slower urge for 45 s.`, true); profile.lava = (profile.lava || 0) + 1; saveProfile(); endLava(); }
+  if (r === 'toast') { tally.add('lavaLost'); saveProfile(); sfx('flush'); kidSay('lavalose'); bigAlert('YOU\'RE TOAST!', `You lasted ${Math.round(lava.t)} seconds. Back on dry road.`, true); const [x, z, dx, dz] = lava.dry(); Object.assign(P, { x, z, ang: Math.atan2(dx, dz), speed: 0, vx: 0, vz: 0, teleport: true }); for (const c of [...traffic.cars]) if (Math.hypot(c.x - x, c.z - z) < 22) traffic.remove(c); /* never put down on top of a car */ endLava(); }
 }
 // first 400 m on a named trail puts it in the family's trail log and pays a little
 function rideTrail(t, d) {
@@ -821,7 +851,7 @@ function crash(impact, msg) {
   tally.crash();
   const st = carStat(), dmg = impact * 0.55 * st.armor;
   P.body = Math.max(0, P.body - dmg); P.engine = Math.max(5, P.engine - dmg * 0.2); if (impact > 8) P.tires = Math.max(0, P.tires - (impact - 8) * 1.2); // hard hits bend rims and cut tires
-  if (impact > 6) { S.urge += Math.min(8, impact * 0.35); toast(`${msg} Jolt! Urge +${Math.round(Math.min(8, impact * 0.35))}`, 'bad'); kidSay('crash'); }
+  if (impact > 6 && S.phase === 'lava') { toast(msg, 'bad'); kidSay('crash'); } else if (impact > 6) { S.urge += Math.min(8, impact * 0.35); toast(`${msg} Jolt! Urge +${Math.round(Math.min(8, impact * 0.35))}`, 'bad'); kidSay('crash'); }
   sfx('crash'); shake = Math.min(1, impact / 15);
 }
 
@@ -838,14 +868,14 @@ function render(dt) {
     }
     const ud = P.mesh.userData; if (ud.front) for (const w of ud.front) w.rotation.y = S.steer * 0.38; if (ud.lean) ud.lean.rotation.z += (-S.steer * (ride().lean || 0) * Math.min(1, Math.abs(P.speed) / 7) - ud.lean.rotation.z) * Math.min(1, dt * 9);
     // arrow points at route ~25 m ahead
-    const pt = S.route && pointAhead(S.route, P, 25); P.arrow.visible = !!pt;
+    const pt = S.route && pointAhead(S.route.lane ? { pts: S.route.lane } : S.route, P, 25); P.arrow.visible = !!pt;
     if (pt) { const ax = P.x + (pt[0] - P.x) * 0.55, az = P.z + (pt[1] - P.z) * 0.55; P.arrow.position.set(ax, world.h(ax, az) + 0.7, az); P.arrow.rotation.y = Math.atan2(pt[0] - P.x, pt[1] - P.z); P.arrow.children[0].material.color.setHex(S.phase === 'brown' ? 0xffb020 : 0x35e0ff); }
     if (S.smokeT > 0 && Math.random() < 0.5) puff();
   }
   if (S.route && drawRoute.ver !== world.demVer) drawRoute();
   destBeam.visible = !!S.goal && Math.hypot(S.goal.x - P.x, S.goal.z - P.z) > 80;
   if (S.goal) { destBeam.position.set(S.goal.x, world.h(S.goal.x, S.goal.z), S.goal.z); destBeam.material.color.setHex(S.phase === 'brown' ? 0xffb020 : 0x39d07a); }
-  for (const s of [...smoke]) { s.t += dt; s.mesh.position.y += dt * 2; s.mesh.scale.setScalar(1 + s.t * 2); s.mesh.material.opacity = 0.3 * (1 - s.t / 1.5); if (s.t > 1.5) { scene.remove(s.mesh); smoke.splice(smoke.indexOf(s), 1); } }
+  for (const s of [...smoke]) { s.t += dt; s.mesh.position.y += dt * 2; s.mesh.scale.setScalar(1 + s.t * 1.6); s.mesh.material.opacity = 0.3 * (1 - s.t / 1.5); if (s.t > 1.5) { scene.remove(s.mesh); smoke.splice(smoke.indexOf(s), 1); } }
   // camera
   const spd = Math.abs(P.speed);
   const py = P.y || 0;
@@ -862,14 +892,19 @@ function render(dt) {
   // sun + its shadow box follow the car (snapped to 4 m so shadows don't shimmer)
   const sx = Math.round(P.x / 4) * 4, sz = Math.round(P.z / 4) * 4, sy = py;
   sun.target.position.set(sx, sy, sz); sun.position.set(sx + SUN_DIR.x * 400, sy + SUN_DIR.y * 400, sz + SUN_DIR.z * 400);
-  uT.value = performance.now() / 1000;
+  uT.value = performance.now() / 1000; paintWeather();
   grass.update(P.x, P.z);
-  renderer.render(scene, camera);
+  // nothing may block the view: cars (with their speech bubbles) between the camera and the player are left out of this picture, the mirror still shows them
+  // an angry driver is never hidden, only the bubble: you must see who is ramming you
+  const inWay = S.cam ? [] : traffic.cars.filter(c => c.mesh.visible && inView(c)).map(c => c.state === 'rage' || c.anger >= 40 ? c.bubble : c.mesh).filter(Boolean); for (const m of inWay) m.visible = false;
+  renderer.render(scene, camera); for (const m of inWay) m.visible = true;
   const show = mirror.on && profile.mirror !== false && S.mode === 'drive' && S.cam === 0; if (mirror.shown !== show) { mirror.shown = show; $('mirror').style.display = show ? 'block' : 'none'; if (show) layout(); }
   if (show) mirror.draw(P, P.y || 0, Math.max(1.35, (ride().h || 1.6) - 0.1), ride().len, [P.mesh, P.arrow, routeMesh, destBeam], sky);
 }
-const smoke = []; const smokeMat = new THREE.MeshBasicMaterial({ color: 0x555555, transparent: true, opacity: 0.5, depthWrite: false }); const smokeGeo = new THREE.SphereGeometry(0.6, 6, 5);
-function puff() { const m = new THREE.Mesh(smokeGeo, smokeMat.clone()); m.position.set(P.x + P.fx * 2.2, P.y + 1.4, P.z + P.fz * 2.2); scene.add(m); smoke.push({ mesh: m, t: 0 }); }
+// is this car behind the player's nose and close to the line from the camera to the player?
+function inView(c) { const dx = P.x - camera.position.x, dz = P.z - camera.position.z, l = Math.hypot(dx, dz) || 1, ax = c.x - camera.position.x, az = c.z - camera.position.z, f = (ax * dx + az * dz) / l, s = Math.abs(ax * dz - az * dx) / l; return f > -4 && f < l - 1.5 && s < 3.2; }
+const smoke = []; const smokeMat = new THREE.SpriteMaterial({ color: 0x8a8580, transparent: true, opacity: 0.3, depthWrite: false, map: (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'), r = g.createRadialGradient(32, 32, 0, 32, 32, 32); r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(0.5, 'rgba(255,255,255,.45)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })() });
+function puff() { const m = new THREE.Sprite(smokeMat.clone()); m.position.set(P.x + P.fx * 2.2, P.y + 1.4, P.z + P.fz * 2.2); scene.add(m); smoke.push({ mesh: m, t: 0 }); }
 
 function layout() { // messages and mirror sit just under the cards above them, however tall those are
   const cl = document.body.classList, b = Math.max(S.goal ? $('goal').getBoundingClientRect().bottom : 0, 6) + 6, m = $('mirror').style; let msg = b + 2;
@@ -885,7 +920,7 @@ function layout() { // messages and mirror sit just under the cards above them, 
 function hud() {
   document.body.classList.toggle('inmenu', S.mode === 'menu'); if (S.mode === 'menu') return;
   timeToBeat(); $('money').textContent = '$' + profile.money;
-  $('spd').firstChild.nodeValue = Math.round(Math.abs(P.speed) * MPH);
+  $('spd').firstChild.nodeValue = Math.round(Math.abs(P.speed) * MPH); const wx = `${weather.icon} ${Math.round(weather.temp)}°F`; if ($('wx').textContent !== wx) { $('wx').textContent = wx; $('wx').title = weather.kind(); }
   for (const [id, v] of [['hEngine', P.engine], ['hTires', P.tires], ['hBody', P.body]]) { const el = $(id); el.style.width = v + '%'; el.style.background = v > 60 ? '#39d07a' : v > 30 ? '#ffb020' : '#ff3b2f'; el.closest('.bar').hidden = v > 70; }
   $('urge').classList.toggle('brown', S.phase === 'brown'); $('urge').style.display = S.urgeOn ? '' : 'none';
   $('urgefill').style.width = S.urge + '%'; $('urgepct').textContent = Math.round(S.urge) + '%';
@@ -968,7 +1003,7 @@ function minimap() {
   // lava: everything on the map that is lower than its surface
   if (lava.on) { const n = 46, k = W / n; mm.fillStyle = 'rgba(255,84,10,.72)'; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const a = ((i + .5) * k - W / 2) / sc, b = -((j + .5) * k - W / 2 - 70) / sc; if (world.hRaw(P.x - a * c + b * s, P.z + a * s + b * c) < lava.level) mm.fillRect(i * k, j * k, k + .6, k + .6); } }
   // route
-  if (S.route) { mm.strokeStyle = S.phase === 'brown' ? '#ffb020' : S.phase === 'lava' ? '#ffffff' : '#35e0ff'; mm.lineWidth = 5; mm.beginPath(); S.route.pts.forEach((p, i) => i ? mm.lineTo(...tf(...p)) : mm.moveTo(...tf(...p))); mm.stroke(); }
+  if (S.route) { mm.strokeStyle = S.phase === 'brown' ? '#ffb020' : S.phase === 'lava' ? '#00e5ff' : '#35e0ff'; mm.lineWidth = 5; mm.beginPath(); S.route.pts.forEach((p, i) => i ? mm.lineTo(...tf(...p)) : mm.moveTo(...tf(...p))); mm.stroke(); }
   // specials
   for (const m of markers) { const [x, y] = tf(m.sp.sx, m.sp.sz); if (x < -10 || y < -10 || x > W + 10 || y > W + 10) continue; mm.fillStyle = '#' + SPECIAL[m.sp.k].color.toString(16).padStart(6, '0'); mm.beginPath(); mm.arc(x, y, 7, 0, 7); mm.fill(); mm.fillStyle = '#fff'; mm.font = '900 10px Nunito'; mm.textAlign = 'center'; mm.fillText(SPECIAL[m.sp.k].mm || 'WC', x, y + 3.5); }
   // cars
@@ -1004,7 +1039,7 @@ function frame(now) {
   if (S.mode === 'drive') { update(dt); autoQuality(raw); }
   if (S.mode === 'fight') { encounter.update(dt); S.urge = clamp(S.urge + (S.urgeOn ? 0.15 : 0) * dt, 0, 99); }
   if (S.mode === 'menu') { P.ang += dt * 0.1; P.fx = Math.sin(P.ang); P.fz = Math.cos(P.ang); if (now - lastMini > 400) world.update(P.x, P.z, P.x, P.z); }
-  if (S.mode !== 'loading') {
+  if (S.mode !== 'loading' && S.mode !== 'settle') { // covered: all the time goes to building
     render(dt);
     if (now - lastMini > 100) { lastMini = now; hud(); minimap(); }
   }
@@ -1024,12 +1059,13 @@ const QS = new URLSearchParams(location.search), LIVE = QS.get('from') && QS.get
   } catch (e) {
     $('loadbytes').innerHTML = esc('Could not load the map: ' + e.message) + (LIVE ? '<br><br>Play-anywhere needs the Road Trip website (it downloads live map data). <a href="?" style="color:#ffd54a">Back to East Hampton</a>' : ''); console.error(e); return;
   }
+  { const [lon, lat] = world.meta.origin; await world.ensureDem(world.dest[0].x, world.dest[0].z); weather = new Weather(lat, lon, world.hRaw(world.dest[0].x, world.dest[0].z)); world.warm = weather.cl.jan[1] > 48; $('selWhen').options[0].textContent = `Today (${new Date().toLocaleString('en-US', { month: 'long' })})`; }
   $('loadbytes').textContent = 'Loading 3D car models…';
   await loadCarModels(CAR_MODELS);
   $('loadbytes').textContent = 'Loading physics engine…';
   if (await loadRapier()) PHYS = new Physics(world);
   buildMarkers();
-  window.__rr = { tally, encounter, pause, brawl, crash, visit, lava, callLava, step: update, grass, buildPlayer, openShop, addMoney, startFree, startTrip, endTrip, codeBrown, routeRepair, toggleHoldIt, mirror, CARS, borrow: k => { S.ride = k; buildPlayer(); }, renderer, S, P, world, traffic, profile: () => profile, get phys() { return PHYS; } };
+  window.__rr = { get weather() { return weather; }, tally, encounter, pause, brawl, crash, visit, lava, callLava, step: update, render, cam: () => camera.position.toArray(), grass, buildPlayer, openShop, addMoney, startFree, startTrip, endTrip, codeBrown, routeRepair, toggleHoldIt, mirror, CARS, borrow: k => { S.ride = k; buildPlayer(); }, renderer, S, P, world, traffic, profile: () => profile, get phys() { return PHYS; } };
   const A = world.dest[0]; P.x = A.x; P.z = A.z; S.goal = { name: '', x: A.x, z: A.z };
   buildPlayer(); world.update(P.x, P.z, P.x, P.z);
   $('loading').style.display = 'none';

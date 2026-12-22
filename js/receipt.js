@@ -12,9 +12,9 @@ const place = s => String(s).replace(/\s*\(.*?\)/g, ''); // "Grandma's in Cobalt
 
 export class Tally {
   constructor(profile) { this.profile = profile; this.reset(); } // profile: a function, because the saved profile can be swapped while the game runs
-  reset() { this.n = zero(); this.states = []; this.cool = 0; this.shop = null; this.x = null; }
+  reset() { this.n = zero(); this.states = []; this.cool = 0; this.shops = new Map(); this.x = null; }
   // lifetime totals; saves from before this version have none, or only some of them
-  get life() { const p = this.profile(), l = p.life && typeof p.life === 'object' ? p.life : (p.life = {}); for (const k of KEYS) l[k] = num(l[k]); if (!Array.isArray(l.states)) l.states = []; return l; }
+  get life() { const p = this.profile(), l = p.life && typeof p.life === 'object' && !Array.isArray(p.life) ? p.life : (p.life = {}); for (const k of KEYS) l[k] = num(l[k]); if (!Array.isArray(l.states)) l.states = []; return l; }
   add(k, v = 1) { this.n[k] += v; this.life[k] += v; }
   state(s) { if (!s) return; if (!this.states.includes(s)) this.states.push(s); const l = this.life; if (!l.states.includes(s)) l.states.push(s); }
   // called every frame with where the car is and how fast it moves: a jump bigger than the speed allows is a tow, a reset or a new trip, not driving
@@ -26,29 +26,27 @@ export class Tally {
   // one crash counts once: scraping along a wall keeps the same crash going
   crash() { if (this.cool <= 0) this.add('crashes'); this.cool = 2; }
   // one visit counts once, also when the shop is opened again on the same spot
-  stop(sp) { if (this.shop && this.shop.sp === sp && this.n.meters - this.shop.at < 100) return; this.shop = { sp, at: this.n.meters }; this.add('stops'); }
+  stop(sp) { const at = this.shops.get(sp); this.shops.set(sp, this.n.meters); if (at === undefined || this.n.meters - at >= 100) this.add('stops'); }
 
   html(info) { // info: { from, to, earned, free }
     const n = this.n, l = this.life, joke = [], row = (a, b) => `<div><span>${esc(a)}</span><i></i><b>${esc(b)}</b></div>`;
     if (n.pressM > 80) joke.push(['Miles spent clenching', miles(n.pressM)]);
     if (n.oops) joke.push(['Pants thrown away', n.oops]);
-    if (n.lavaSec >= 1) joke.push(['Seconds parked in lava', Math.round(n.lavaSec)]);
-    if (n.lavaWon) joke.push(['Lava survived', n.lavaWon]);
+    if (n.lavaWon) joke.push(['Lava escapes', n.lavaWon]);
     if (n.lavaLost) joke.push(['Turned to toast', n.lavaLost]);
-    if (n.wins) joke.push(['Fights won by Dad', n.wins]);
-    if (n.losses) joke.push(['Fights Dad says he won', n.losses]);
-    if (n.crashes) joke.push(['"I meant to do that"', n.crashes]);
-    if (n.tows) joke.push(['Rides in a tow truck', n.tows]);
-    if (!joke.length) joke.push(['Drama', 'none. Boring!']);
+    if (n.lavaSec >= 1) joke.push(['Seconds in lava', Math.round(n.lavaSec)]);
+    if (n.wins) joke.push(['Fights Dad won', n.wins]);
+    if (n.losses) joke.push(['Fights Dad "won"', n.losses]);
+    if (n.crashes) joke.push(['Crashes "on purpose"', n.crashes]);
+    if (n.tows) joke.push(['Tow truck rides', n.tows]);
+    if (!joke.length && !n.close) joke.push(['Drama', 'None!']);
     const small = [['Miles', miles(n.meters)]];
-    if (n.crashes) small.push(['Crashes', n.crashes]);
-    if (n.stops) small.push(['Stops', n.stops]);
-    if (n.toilets) small.push(['Toilet breaks', n.toilets]);
+    if (n.stops) small.push(['Stops', n.toilets ? `${n.stops} (${n.toilets} toilet)` : n.stops]);
     if (n.repairs) small.push(['Repairs', n.repairs]);
     if (n.close) small.push(['Close calls', n.close]);
     if (info.earned > 0) small.push(['Cash earned', '$' + info.earned]);
-    if (this.states.length) small.push([this.states.length > 1 ? 'States' : 'State', this.states.join(', ')]);
-    return `<div class="rcpt"><h3>Road Trip</h3><p>${esc(info.free ? 'Just driving around' : `${place(info.from)} → ${place(info.to)}`)}</p><div class="jokes">${joke.slice(0, 6).map(j => row(...j)).join('')}</div><div class="small">${small.map(s => row(...s)).join('')}</div>
-      <p class="life">All time: ${miles(l.meters)} mi, ${l.finished} ${l.finished === 1 ? 'trip' : 'trips'}</p><p>No refunds. Seat belts on.</p></div>`;
+    const where = info.free ? 'Just driving around' : `${place(info.from)} → ${place(info.to)}`;
+    return `<div class="rcpt"><h3>Road Trip</h3><p>${esc(where)}${this.states.length ? '<br>' + esc(this.states.join(', ')) : ''}</p>${joke.length ? `<div class="jokes">${joke.map(j => row(...j)).join('')}</div>` : ''}<div>${small.map(s => row(...s)).join('')}</div>
+      <p class="life">All time: ${miles(l.meters)} miles${l.trips ? `, ${l.trips} ${l.trips === 1 ? 'trip' : 'trips'}` : ''}</p></div>`;
   }
 }

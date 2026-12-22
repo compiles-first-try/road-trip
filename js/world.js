@@ -142,6 +142,12 @@ export class World {
       const c = [0]; for (let i = 1; i < e.p.length; i++) c.push(c[i - 1] + Math.hypot(e.p[i][0] - e.p[i - 1][0], e.p[i][1] - e.p[i - 1][1])); e.cum = c; e.L = c[c.length - 1] || 0.1;
       this.setStructs(e);
     }
+    // a long road is drawn in stretches, each by the tile it lies in, so it never vanishes far from where it starts
+    this.cuts = new Map(); this.isCut = new Set();
+    this.edges.forEach((e, ei) => {
+      if (e.L < 350) return; this.isCut.add(ei); const n = Math.ceil(e.L / 200);
+      for (let i = 0; i < n; i++) { const q = this.ptAt(e, e.L * (i + 0.5) / n), k = Math.floor(q.x / this.tileSize) + ',' + Math.floor(q.z / this.tileSize); let l = this.cuts.get(k); if (!l) this.cuts.set(k, l = []); l.push([ei, i ? e.L * i / n : 0, i < n - 1 ? e.L * (i + 1) / n : e.L]); this.tileExists.add(k); }
+    });
     // adjacency
     this.adj = this.nodes.map(() => []);
     this.edges.forEach((e, i) => { this.adj[e.a].push({ e: i, dir: 1, to: e.b }); this.adj[e.b].push({ e: i, dir: -1, to: e.a, against: e.o }); });
@@ -599,7 +605,7 @@ export class World {
         '#include <begin_vertex>\nfloat fd = distance(position.xz, uCar.xz); transformed.y -= 40.0 * (1.0 - smoothstep(uR, uR + 90.0, fd));');
     };
     const far = new THREE.Mesh(g2, fm); far.frustumCulled = false; far.renderOrder = 4; far.receiveShadow = this.shadows; this.scene.add(far);
-    const base = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000), new THREE.MeshLambertMaterial({ color: 0x5a8848 })); base.rotation.x = -Math.PI / 2; base.position.y = -4; base.renderOrder = 5; this.scene.add(base);
+    const base = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000), new THREE.MeshLambertMaterial({ color: 0x5a8848 })); base.rotation.x = -Math.PI / 2; base.position.y = -4; base.renderOrder = 5; this.scene.add(base); this.baseMesh = base;
   }
   // shared index buffers: an n x n grid (+ skirt ring) — one per resolution
   gridIndex(nx, nz, skirt) {
@@ -799,6 +805,12 @@ export class World {
     }
     this.pumpStart();
   }
+  // is the land right around this spot built, with its roads and paint?
+  ready(px, pz) {
+    if (!this.dem) return true; const T = this.tileSize;
+    for (const [a, b] of [[0, 0], [150, 0], [-150, 0], [0, 150], [0, -150]]) { const x = Math.floor((px + a) / T), z = Math.floor((pz + b) / T), k = x + ',' + z, t = this.tiles.get(k); if (!this.terr.has(k) || (t ? !t.gm : this.tileExists.has(k))) return false; }
+    return true;
+  }
   setCell(x, z, k, st, sig) {
     const old = this.terr.get(k), m = this.buildCell(x, z, st); m.userData.sig = sig;
     if (old) { this.root.remove(old); this.disposeMesh(old); }
@@ -815,9 +827,11 @@ export class World {
     this.pumpStart();
   }
   tileSig(t) { const b = t.bb; return this.sigBox(b[0] - 30, b[1] - 30, b[2] + 30, b[3] + 30); }
+  // the roads this tile draws: [edge, from, to]
+  pieces(x, z, d) { return [...d.own.filter(ei => !this.isCut.has(ei)).map(ei => [ei, 0, this.edges[ei].L]), ...(this.cuts.get(x + ',' + z) || [])]; }
   tileBox(x, z, d) {
     const T = this.tileSize, b = [x * T, z * T, (x + 1) * T, (z + 1) * T];
-    for (const ei of d.own) for (const [px, pz] of this.edges[ei].p) { if (px < b[0]) b[0] = px; if (pz < b[1]) b[1] = pz; if (px > b[2]) b[2] = px; if (pz > b[3]) b[3] = pz; }
+    for (const [ei, u, v] of this.pieces(x, z, d)) for (const { x: px, z: pz } of this.slicePts(this.edges[ei], u, v)) { if (px < b[0]) b[0] = px; if (pz < b[1]) b[1] = pz; if (px > b[2]) b[2] = px; if (pz > b[3]) b[3] = pz; }
     return b;
   }
   // squares with no road or house in them (deep woods, ridges) are not in the shipped map: they are made here, inside the mapped area only
@@ -827,7 +841,7 @@ export class World {
     if (ph) { const cv = document.createElement('canvas'); cv.width = cv.height = N; const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(ph.img, ph.sx, ph.sy, ph.sw, ph.sw, 0, 0, N, N); px = g.getImageData(0, 0, N, N).data; }
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const q = (j * N + i) * 4, r = k => hash(x * 9176 + z * 5323 + i * 71 + j * 1319 + k * 37); if (px && 0.3 * px[q] + 0.6 * px[q + 1] + 0.1 * px[q + 2] > 104) continue;
-      const u = x * T + (i + r(1)) * T / N, v = z * T + (j + r(2)) * T / N; if (this.inWater(u, v)) continue; t.push([u, v, 13 + r(3) * 10]);
+      const u = x * T + (i + r(1)) * T / N, v = z * T + (j + r(2)) * T / N; if (this.inWater(u, v) || this.roadQuery(u, v, 14)) continue; t.push([u, v, 13 + r(3) * 10]);
     }
     for (let i = t.length - 1; i > 0; i--) { const j = Math.floor(hash(i * 13 + x + z * 3) * (i + 1)); [t[i], t[j]] = [t[j], t[i]]; } // shuffled: phones draw only the first ones
     return { own: [], b: [], t, wild: true };
@@ -939,7 +953,7 @@ export class World {
   buildTile(d) {
     const group = new THREE.Group();
     // roads: heights come from each edge's graded profile (level across, tiny camber), not from the raw ground
-    const P = [], C = [], A = [], col = new THREE.Color(), LIFT = 0.25;
+    const P = [], C = [], A = [], col = new THREE.Color(), LIFT = 0.25, mine = this.pieces(d.x || 0, d.z || 0, d); let W0 = 0, W1 = Infinity; // the stretch being drawn
     const H = (x, z) => this.h(x, z) + LIFT;
     const tri = (a, b, c, y, color) => { P.push(a[0], H(a[0], a[1]) + y, a[1], b[0], H(b[0], b[1]) + y, b[1], c[0], H(c[0], c[1]) + y, c[1]); col.setHex(color); for (let i = 0; i < 3; i++) { C.push(col.r, col.g, col.b); A.push(0, 0, 1); } };
     const tri3 = (a, b, c, color, la = 0, lb = 0, lc = 0, hw = 0) => { P.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]); if (a.col) C.push(...a.col, ...b.col, ...c.col); else { col.setHex(color); for (let i = 0; i < 3; i++) C.push(col.r, col.g, col.b); } A.push(la, hw, a.f ?? 1, lb, hw, b.f ?? 1, lc, hw, c.f ?? 1); };
@@ -955,7 +969,7 @@ export class World {
       for (let i = 1; i < pts.length; i++) { tri(L[i - 1], R[i - 1], R[i], y, color); tri(L[i - 1], R[i], L[i], y, color); }
     };
     const ribbonE = (e, off, width, y, color, sA = 0, sB = e.L) => { // strip along a road edge on its graded profile
-      const pts = this.slicePts(e, sA, sB), hw = e.w / 2; if (pts.length < 2) return;
+      const cA = Math.max(sA, W0), cB = Math.min(sB, W1); if (cB - cA < 0.02) return; const pts = this.slicePts(e, cA, cB), hw = e.w / 2; if (pts.length < 2) return;
       const lo0 = off - width / 2, hi0 = off + width / 2, lo = lo0, hi = hi0, sf = width === e.w ? hw : 0, cl = Math.min(Math.abs(lo), hw), ch = Math.min(Math.abs(hi), hw);
       const L = [], R = [];
       for (const p of pts) {
@@ -992,13 +1006,13 @@ export class World {
       for (const a of J) { const u = [0, 0.12, 0.5, 0.88, 1], row = (s, lo) => { const l = side(a, s, -1), q = side(a, s, 1); return u.map((t, i) => { const v = V({ x: l[0] + (q[0] - l[0]) * t, z: l[1] + (q[1] - l[1]) * t, y: a.y, c: a.col, k: i % 4 || a.join ? 0 : 1 }, 1); v.p[1] -= lo; return v; }); }, r0 = row(a.t, 0), r1 = row(Math.min(a.t + 0.7, a.e.L * 0.55), 0.015); for (let i = 0; i < 4; i++) { add(r0[i], r1[i], r1[i + 1]); add(r0[i], r1[i + 1], r0[i + 1]); } } // a lip that runs under the road's end, so no light shows through the seam
       for (const a of J) if (a.stop && a.t + 1.4 < a.e.L * 0.5) { const s0 = a.t + 0.5, m = d => a.dir > 0 ? d : a.e.L - d, w = this.hwAt(a.e, m(s0)) - 0.5; ribbonE(a.e, -a.dir * w / 2, w - 0.3, a.y + 0.045, 0xdedede, Math.min(m(s0), m(s0 + 0.45)), Math.max(m(s0), m(s0 + 0.45))); }
     };
-    for (const ei of d.own) {
-      const e = this.edges[ei], y = ROAD_Y[e.c] || 0.06, color = roadTone(e) || ROAD_COLOR[e.c] || 0x4a4d52;
+    for (const [ei, wa, wb] of mine) {
+      W0 = wa; W1 = wb; const e = this.edges[ei], y = ROAD_Y[e.c] || 0.06, color = roadTone(e) || ROAD_COLOR[e.c] || 0x4a4d52;
       const ja = this.armAt(e, true), jb = this.armAt(e, false), ta = ja ? ja.t : 0, tb = jb ? e.L - jb.t : e.L, HY = 0.045;
       if (tb > ta + 0.3) {
       e.fa = !!ja; e.fb = !!jb; // wheel tracks fade out towards a join
       ribbonE(e, 0, e.w, y, color, ta, tb); }
-      if (!ja) cap(e, 0, y - 0.004, color); if (!jb) cap(e, e.L, y - 0.004, color);
+      if (!ja && !wa) cap(e, 0, y - 0.004, color); if (!jb && wb >= e.L) cap(e, e.L, y - 0.004, color);
       const c0 = !ja || ja.mid ? 0 : ta + 0.7, c1 = !jb || jb.mid ? e.L : tb - 0.7;
       if (['trunk', 'primary', 'secondary', 'tertiary', 'motorway'].includes(e.c) && e.L > 12) {
         if (c1 > c0 + 1) for (const o of [0.18, -0.18]) ribbonE(e, o, 0.14, y + HY, 0xf2c230, c0, c1); // double yellow center line
@@ -1008,8 +1022,9 @@ export class World {
       } else if (e.c !== 'service' && e.c !== 'track' && e.L > 12) {
         for (let q = c0 + 3; q + 3 < c1 - 1; q += 12) ribbonE(e, 0, 0.12, y + HY, 0xe0b830, q, q + 3); // dashed yellow centre line (US: 3 m dash, 9 m gap) gives a sense of speed
       }
-      for (const [nd, atA] of [[e.a, true], [e.b, false]]) { const J = this.joinOf(nd); if (J && this.adj[nd].reduce((m, a) => Math.min(m, a.e), Infinity) === ei) patch(nd, J); }
+      for (const [nd, atA] of [[e.a, true], [e.b, false]]) { if (atA ? wa : wb < e.L) continue; const J = this.joinOf(nd); if (J && this.adj[nd].reduce((m, a) => Math.min(m, a.e), Infinity) === ei) patch(nd, J); }
     }
+    W0 = 0; W1 = Infinity;
     // buildings
     const B = new MeshBuf(), buildings = [], bushes = [], btri = (a, b, c, color) => B.tri(a, b, c, color), box = (x, z, w, dd, y0, y1, color, ang) => B.box(x, z, w, dd, y0, y1, color, ang);
     const wc = new THREE.Color(), rc = new THREE.Color(), hasPaint = !!d.g;
@@ -1042,11 +1057,11 @@ export class World {
     }
     // bridges: deck slab + low concrete rails + piers; tunnels: portal frames at both ends
     const C_CONC = new THREE.Color(0xb3afa6), C_PIER = new THREE.Color(0x8f8b83), C_DARK = new THREE.Color(0x09090b);
-    for (const ei of d.own) {
+    for (const [ei, wa, wb] of mine) {
       const e = this.edges[ei]; if (!e.rng) continue; const hw = e.w / 2;
       for (const r of e.rng) {
         if (r.k === 1) {
-          const pts = this.slicePts(e, r.s0, r.s1), W = hw + 0.5, Wi = hw + 0.15, top = 1.05, bot = -1.0;
+          const u0 = Math.max(r.s0, wa), u1 = Math.min(r.s1, wb); if (u1 - u0 < 0.05) continue; const pts = this.slicePts(e, u0, u1), W = hw + 0.5, Wi = hw + 0.15, top = 1.05, bot = -1.0;
           for (let i = 1; i < pts.length; i++) {
             const a = pts[i - 1], b = pts[i], ya = this.profY(e, a.s) + LIFT, yb = this.profY(e, b.s) + LIFT;
             const o = (p, w, y) => [p.x + p.nx * w, y, p.z + p.nz * w];
@@ -1057,13 +1072,13 @@ export class World {
             }
             btri(o(a, -W, ya + bot), o(b, -W, yb + bot), o(b, W, yb + bot), C_PIER); btri(o(a, -W, ya + bot), o(b, W, yb + bot), o(a, W, ya + bot), C_PIER); // underside
           }
-          for (let s = r.s0 + 10; s < r.s1 - 6; s += 24) {
+          for (let s = r.s0 + 10; s < r.s1 - 6; s += 24) { if (s < wa || s >= wb) continue;
             const p = this.ptAt(e, s), yd = this.profY(e, s) + LIFT + bot, g = this.hRaw(p.x, p.z);
             if (yd - g > 1.5) box(p.x, p.z, e.w * 0.75, 1.2, g - 1, yd, C_PIER, Math.atan2(-p.nz, p.nx));
           }
         } else if (r.k === 2) {
           const mid = this.ptAt(e, (r.s0 + r.s1) / 2); if (this.hRaw(mid.x, mid.z) - this.profY(e, mid.s) < 3) continue; // no hill above: a covered passage, not a bored tunnel
-          for (const [s, dir] of [[r.s0, 1], [r.s1, -1]]) {
+          for (const [s, dir] of [[r.s0, 1], [r.s1, -1]]) { if (s < wa || s > wb || (s === wb && wb < e.L)) continue;
             const p = this.ptAt(e, s), y0 = this.profY(e, s) + LIFT, ang = Math.atan2(-p.nz, p.nx), tx = p.nz * dir, tz = -p.nx * dir;
             for (const sd of [-1, 1]) box(p.x + p.nx * (hw + 0.9) * sd, p.z + p.nz * (hw + 0.9) * sd, 1.2, 1.6, y0 - 1, y0 + 6.2, C_CONC, ang);
             box(p.x, p.z, e.w + 3, 1.6, y0 + 4.8, y0 + 6.2, C_CONC, ang);
@@ -1074,17 +1089,18 @@ export class World {
     }
     // utility poles with sagging wires, and street lights, along the roads this tile owns
     const WR = [];
-    for (const ei of d.own) {
+    for (const [ei, wa, wb] of mine) {
       const e = this.edges[ei]; if (['service', 'track', 'unknown', 'motorway'].includes(e.c)) continue;
       const major = ['trunk', 'primary', 'secondary', 'tertiary'].includes(e.c); let last = null;
-      for (let s = 15; s < e.L - 5; s += major ? 36 : 48) {
+      for (let s = 15, st = major ? 36 : 48; s < Math.min(e.L - 5, wb); s += st) { if (s < wa - st) continue; const far = s < wa; // the pole before this stretch stands in the next tile: only its wires are ours
         if (e.rng && this.kindAt(e, s)) { last = null; continue; }
         const p = this.pointOnEdge(e, s, 1), off = e.w / 2 + (major ? 2.4 : 1.6), px = p.x - p.dz * off, pz = p.z + p.dx * off, g0 = this.h(px, pz);
         if (this.roadQuery(px, pz, 12)?.d < 2.6) { last = null; continue; } // never in another road's lane
-        const H = major ? 9.6 : 8.6, ang = Math.atan2(p.dx, p.dz); B.tube(px, pz, 0.17, 0.12, g0 - 0.5, g0 + H, C_POLE, 7); box(px, pz, 2.4, 0.12, g0 + H - 0.75, g0 + H - 0.6, C_POLE, ang);
+        const H = major ? 9.6 : 8.6, ang = Math.atan2(p.dx, p.dz); if (!far) { B.tube(px, pz, 0.17, 0.12, g0 - 0.5, g0 + H, C_POLE, 7); box(px, pz, 2.4, 0.12, g0 + H - 0.75, g0 + H - 0.6, C_POLE, ang);
         for (const t of [-1.05, 0.4, 1.05]) B.tube(px - p.dz * t, pz + p.dx * t, 0.05, 0.04, g0 + H - 0.6, g0 + H - 0.4, C_LAMP, 5);
         if (hash(ei * 31 + Math.round(s)) < 0.3) B.tube(px + p.dx * 0.35, pz + p.dz * 0.35, 0.26, 0.26, g0 + H - 2.5, g0 + H - 1.4, C_LAMP, 8); // transformer
         if (major) { const ax = px + p.dz * 2.1, az = pz - p.dx * 2.1; box((px + ax) / 2, (pz + az) / 2, 0.09, 2.1, g0 + 7.0, g0 + 7.1, C_LAMP, Math.atan2(p.dz, -p.dx)); box(ax, az, 0.3, 0.6, g0 + 6.88, g0 + 7.0, C_BULB, Math.atan2(p.dz, -p.dx)); }
+        }
         const tips = [-1.05, 0.4, 1.05].map(t => [px - p.dz * t, g0 + H - 0.4, pz + p.dx * t]);
         if (last) tips.forEach((b2, i) => { const a = last[i]; for (let k = 0; k < 6; k++) for (const u of [k / 6, (k + 1) / 6]) WR.push(a[0] + (b2[0] - a[0]) * u, a[1] + (b2[1] - a[1]) * u - 0.9 * 4 * u * (1 - u), a[2] + (b2[2] - a[2]) * u); });
         last = tips;
@@ -1093,7 +1109,7 @@ export class World {
     if (WR.length) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(WR, 3)); group.add(new THREE.LineSegments(g, this.wireMat)); }
     // green street name signs at corners where differently named streets meet
     const seen = new Set();
-    for (const ei of d.own) for (const nd of [this.edges[ei].a, this.edges[ei].b]) {
+    for (const [ei, wa, wb] of mine) for (const nd of [wa ? -1 : this.edges[ei].a, wb < this.edges[ei].L ? -1 : this.edges[ei].b]) { if (nd < 0) continue;
       if (seen.has(nd)) continue; seen.add(nd); const L = this.adj[nd]; if (L.length < 3) continue;
       const arms = []; for (const a of L) { const e = this.edges[a.e]; if (e.n && !['service', 'track'].includes(e.c) && !arms.some(o => o.e.n === e.n)) { const p = this.pointOnEdge(e, Math.min(6, e.L), a.dir); arms.push({ e, dx: p.dx, dz: p.dz }); } }
       if (arms.length < 2) continue; const [A1, B1] = arms; let sx = A1.dx + B1.dx, sz = A1.dz + B1.dz; const l = Math.hypot(sx, sz); if (l < 0.5) { sx = -A1.dz; sz = A1.dx; } else { sx /= l; sz /= l; }
@@ -1138,7 +1154,7 @@ export class World {
     if (B.P.length) { const bm = B.mesh(this.bldMat); bm.castShadow = bm.receiveShadow = this.shadows; group.add(bm); }
     // trees: real positions and heights from the lidar canopy; some groves are mostly evergreen
     const tr = this.treesOf(d, d.x || 0, d.z || 0), sets = { oak: [], pine: [] }, nTree = Math.min(tr.length / 3, this.touch ? 170 : 420);
-    for (let i = 0; i < nTree; i++) { const x = tr[i * 3], z = tr[i * 3 + 1]; { const q = this.trails.at(x, z); if (q && q.d < (q.t.k === 'hike' ? 0.4 : 1)) continue; } const grove = hash(Math.floor(x / 55) * 71 + Math.floor(z / 55) * 137); sets[hash(Math.round(x * 5 + z * 9)) < (grove < 0.22 ? 0.75 : 0.08) ? 'pine' : 'oak'].push(i); }
+    for (let i = 0; i < nTree; i++) { const x = tr[i * 3], z = tr[i * 3 + 1]; { const q = this.trails.at(x, z); if (q && q.d < (q.t.k === 'hike' ? 0.4 : 1)) continue; } const grove = hash(Math.floor(x / 55) * 71 + Math.floor(z / 55) * 137); sets[hash(Math.round(x * 5 + z * 9)) < (this.warm ? 0 : grove < 0.22 ? 0.75 : 0.08) ? 'pine' : 'oak'].push(i); }
     for (const kind of ['oak', 'pine']) if (sets[kind].length) inst(this.treeG[kind][2], sets[kind].length, k => {
       const i = sets[kind][k] * 3, x = tr[i], z = tr[i + 1], h = tr[i + 2], r = hash(Math.round(x * 3 + z * 7)), w = Math.min(h * (1.05 + r * 0.5), 9 + h * 0.55); let wd = w; if (kind === 'pine') { const q = this.roadQuery(x, z, 6); if (q) wd = Math.min(w, Math.max(h * 0.45, (q.d - q.e.w / 2 + 0.6) / 0.21)); } // evergreens keep their low branches off the road
       v3.set(x, this.h(x, z) - 0.25, z); s3.set(wd, h, wd); q4.setFromAxisAngle(up, r * 6.28);

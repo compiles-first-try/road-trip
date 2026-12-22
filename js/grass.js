@@ -1,6 +1,6 @@
 // Grass: a patch of real blades that travels with the car. Only on lawns and verges: never on roads, drives, roofs, trails or water.
 import * as THREE from 'three';
-import { uT } from './gfx.js';
+import { uT, uN, uLv, uLm, uW, uG, NOISE, RIVER } from './gfx.js';
 
 const CELL = 8, MASK = 300;
 const lin = v => Math.pow(v / 255, 2.2);
@@ -36,11 +36,11 @@ export class Grass {
   constructor(scene, world, { touch = false, shadows = false } = {}) {
     this.world = world; this.R = touch ? 3 : 5; this.per = touch ? 130 : 260; this.on = true; this.cells = new Map(); this.free = []; this.masks = new WeakMap(); this.q = [];
     const reach = this.reach = (this.R - 0.4) * CELL, n = this.max = (2 * this.R + 1) ** 2, mat = new THREE.MeshLambertMaterial({ map: blades(), alphaTest: 0.4, side: THREE.DoubleSide }), uCar = this.uCar = { value: new THREE.Vector3() };
-    mat.onBeforeCompile = sh => { sh.uniforms.uT = uT; sh.uniforms.uCar = uCar;
-      sh.vertexShader = 'uniform float uT; uniform vec3 uCar; varying float vH;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
-        { vec3 o = instanceMatrix[3].xyz; float d = distance(o.xz, uCar.xz), k = 1.0 - smoothstep(${(reach * 0.55).toFixed(1)}, ${reach.toFixed(1)}, d); transformed.y *= k; vH = position.y;
-          float w = sin(uT * 1.7 + o.x * 0.35 + o.z * 0.21) * 0.10 + sin(uT * 3.9 + o.x * 1.7) * 0.04; transformed.x += w * position.y; if (k <= 0.0) transformed = vec3(0.0); }`);
-      sh.fragmentShader = 'varying float vH;\n' + sh.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb *= 0.86 + 0.32 * vH;').replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);'); };
+    mat.onBeforeCompile = sh => { sh.uniforms.uT = uT; sh.uniforms.uCar = uCar; Object.assign(sh.uniforms, { uN, uLv, uLm, uW, uG });
+      sh.vertexShader = 'uniform float uT; uniform vec3 uCar; varying float vH; varying float vSn;\n' + NOISE + RIVER + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+        { vec3 o = instanceMatrix[3].xyz; float d = distance(o.xz, uCar.xz), k = 1.0 - smoothstep(${(reach * 0.55).toFixed(1)}, ${reach.toFixed(1)}, d); transformed.y *= k * (1.0 - 0.75 * smoothstep(0.1, 0.6, uW.x)); vH = position.y; vSn = snowAt(o.xz, uW.x * 1.32);
+          float w = sin(uT * 1.7 + o.x * 0.35 + o.z * 0.21) * 0.10 + sin(uT * 3.9 + o.x * 1.7) * 0.04; transformed.x += w * position.y; if (k <= 0.0 || (uLv.x > 0.0 && river(o.xz) > -0.03)) transformed = vec3(0.0); }`);
+      sh.fragmentShader = 'varying float vH; varying float vSn; uniform vec4 uW;\n' + sh.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb *= 0.86 + 0.32 * vH; diffuseColor.rgb = mix(diffuseColor.rgb, dot(diffuseColor.rgb, vec3(0.3,0.6,0.1)) * vec3(1.42,1.05,0.60), uW.z); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74,0.79,0.87), vSn * 0.85);').replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);'); };
     this.mesh = new THREE.InstancedMesh(tuft(), mat, n * this.per); this.mesh.setColorAt(0, new THREE.Color()); this.mesh.frustumCulled = false; this.mesh.receiveShadow = shadows; this.mesh.castShadow = false;
     this.mesh.instanceMatrix.array.fill(0); for (let i = 0; i < n; i++) this.free.push(i); scene.add(this.mesh);
   }

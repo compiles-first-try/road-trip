@@ -1,9 +1,9 @@
 // "The floor is lava!" A kid yells it, lava rises over the low ground, and the family drives to real high ground.
 // It chases the car: the surface stays a few metres under the lowest road that is still ahead, so it is always close behind but never cuts off the suggested way.
 import * as THREE from 'three';
-import { uT, uN, NOISE } from './gfx.js';
+import { uT, uN, uLv, uLm, riverAt, NOISE, LAVA } from './gfx.js';
 
-const HEAD = 12, AHEAD = 6, UTURN = 9, CHASE = 7, DRAIN = 5; // seconds: head start, until a driver reacts, for turning around; metres under a fast driver; seconds to drain
+const HEAD = 12, AHEAD = 6, UTURN = 9, CHASE = 5, DRAIN = 5; // seconds: head start, until a driver reacts, for turning around; metres under a fast driver; seconds to drain
 const HILLY = { climb: 8, under: 9, last: 3, dip: 9, T: 90 }, FLAT = { climb: 3, under: 4, last: 1.2, dip: 4, T: 70 }; // flat towns get a smaller, shorter flood
 const NO = new Set(['service', 'track', 'path']);
 
@@ -13,18 +13,31 @@ export class Lava {
     const mat = new THREE.ShaderMaterial({
       fog: true, uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), uT, uN },
       vertexShader: '#include <fog_pars_vertex>\nvarying vec2 vP; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vP = w.xz; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;\n#include <fog_vertex>\n}',
-      fragmentShader: '#include <fog_pars_fragment>\nuniform float uT; varying vec2 vP;\n' + NOISE + `
-        void main(){ float far = smoothstep(40.0, 420.0, vFogDepth); vec2 d = vec2(uT * 0.05, -uT * 0.035), p = vP * 0.13 + d; // dark crust plates drifting over bright melt
-          vec2 q = p + 1.3 * vec2(vnoise(p * 0.7 + 3.1), vnoise(p * 0.7 + 17.7 - d)); float a = vnoise(q), b = vnoise(q * 2.6 - d * 1.5), n = a * 0.68 + b * 0.32;
-          float crack = 1.0 - smoothstep(0.0, 0.11, abs(n - 0.5)), pool = smoothstep(0.60, 0.80, vnoise(vP * 0.035 - d * 0.6)), pulse = 0.85 + 0.15 * sin(uT * 1.6 + a * 6.0);
-          float heat = clamp(max(crack, pool * (0.55 + 0.45 * b)), 0.0, 1.0); heat = mix(heat, 0.5 + 0.25 * (pool - 0.3), far * 0.7); // far away the cracks melt into one glow, no shimmer
-          vec3 c = mix(vec3(0.055, 0.012, 0.010) + 0.05 * b, vec3(0.85, 0.11, 0.012), smoothstep(0.0, 0.55, heat)); c = mix(c, vec3(2.1, 0.80, 0.10) * pulse, smoothstep(0.55, 1.0, heat)); gl_FragColor = vec4(c, 1.0);
+      fragmentShader: '#include <fog_pars_fragment>\nuniform float uT; varying vec2 vP;\n' + NOISE + LAVA + `
+        void main(){ gl_FragColor = vec4(lavaCol(vP, vFogDepth), 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
           #include <fog_fragment>
         }`,
     });
     this.mesh = new THREE.Mesh(new THREE.CircleGeometry(5200, 48).rotateX(-Math.PI / 2), mat); this.mesh.visible = false; this.mesh.frustumCulled = false; scene.add(this.mesh);
+    const cv = this.map = document.createElement('canvas'); cv.width = cv.height = 256; this.g = cv.getContext('2d'); this.tex = new THREE.CanvasTexture(cv); this.tex.flipY = false; this.tex.generateMipmaps = false; this.tex.minFilter = THREE.LinearFilter;
+  }
+
+  // rivers of lava break out of the yards and fields beside the roads, so the road is a bridge between them. Roads and the top of the refuge hill stay dry
+  rivers(P) {
+    const S = 760, n = 256, k = n / S, ox = Math.round(P.x / 8) * 8 - S / 2, oz = Math.round(P.z / 8) * 8 - S / 2, g = this.g, W = this.world, [rx, rz] = W.nodes[this.p.node];
+    if (this.mx !== undefined && Math.hypot(P.x - this.mx, P.z - this.mz) < 90) return; this.mx = P.x; this.mz = P.z;
+    g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#000'; g.fillRect(0, 0, n, n); g.setTransform(k, 0, 0, k, -ox * k, -oz * k); g.lineCap = g.lineJoin = 'round';
+    const es = W.edgesNear(P.x, P.z, S * 0.72).map(i => W.edges[i]);
+    for (const [extra, c] of [[10, 80], [7, 170], [4.5, 255]]) { g.strokeStyle = g.fillStyle = `rgb(${c},${c},${c})`; for (const e of es) { g.lineWidth = e.w + extra; g.beginPath(); e.p.forEach((q, i) => i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])); g.stroke(); } for (const [x, z] of [[rx, rz], ...(this.ownAt ? [this.ownAt] : [])]) { g.beginPath(); g.arc(x, z, 28 + extra, 0, 7); g.fill(); } }
+    this.tex.needsUpdate = true; uLm.value = this.tex; uLv.value.set(uLv.value.x, ox, oz, S);
+  }
+  // is the car standing in one of the rivers? Never within 3 m of a road
+  inRiver(P) {
+    if (this.ownAt && Math.hypot(P.x - this.ownAt[0], P.z - this.ownAt[1]) < 32) return false; // the lava cools around a car on its own hill
+    if (uLv.value.x <= 0 || riverAt(P.x, P.z) < 0.03) return false; const q = this.world.roadQuery(P.x, P.z, 30), [rx, rz] = this.world.nodes[this.p.node];
+    return (!q || q.d > q.e.w / 2 + 6.5) && Math.hypot(P.x - rx, P.z - rz) > 38;
   }
 
   // Roads that can be reached from the car, shortest first: Map node -> { d, prev, ei, dir, lo }. Both ends of the car's own road are starts; turning around costs extra.
@@ -58,7 +71,8 @@ export class Lava {
       const R = this.reach(P, v * K.T * 0.75); if (!R) return null; const y0 = W.hRaw(R.start.px, R.start.pz), D0 = home ? Math.hypot(home.x - P.x, home.z - P.z) : 0, c = [];
       for (const o of R.seen.values()) {
         if (o.d < v * K.T * 0.25) continue; const [x, z] = W.nodes[o.n], up = W.hRaw(x, z) - y0; if (up < K.climb) continue;
-        c.push({ o, up, score: Math.min(up, 30) - Math.abs(o.d / (v * K.T) - 0.5) * 12 - (home ? (Math.hypot(home.x - x, home.z - z) - D0) * 0.006 : 0) });
+        let a = o; while (a.prev) a = a.prev; // starting with a U-turn is confusing: only for a much better hill
+        c.push({ o, up, score: Math.min(up, 30) - (a.turn ? 14 : 0) - Math.abs(o.d / (v * K.T) - 0.5) * 12 - (home ? (Math.hypot(home.x - x, home.z - z) - D0) * 0.006 : 0) });
       }
       c.sort((a, b) => b.score - a.score); for (const k of c.slice(0, 40)) k.score -= Math.max(0, y0 - Math.min(...this.way(k.o, false, R.start).prof.map(p => p[1])) - 2) * 1.5;
       c.sort((a, b) => b.score - a.score);
@@ -86,21 +100,28 @@ export class Lava {
     const W = this.world, last = W.edges[p.route.steps[p.route.steps.length - 1].e], n = last.n || W.adj[p.node].map(a => W.edges[a.e].n).find(Boolean); return n || last.r || 'the hill';
   }
 
-  start(plan) { this.p = plan; this.on = true; this.t = 0; this.cook = 0; this.safeT = 0; this.at = 0; this.out = null; this.level = plan.lv[0] - 14; this.mesh.visible = true; }
-  stop() { this.on = false; this.out = null; this.level = -1e9; this.mesh.visible = false; }
+  start(plan) { this.p = plan; this.on = true; this.t = 0; this.cook = 0; this.safeT = 0; this.at = 0; this.out = null; this.level = plan.lv[0] - 14; this.mesh.visible = true; this.mx = undefined; this.own = Infinity; this.ownAt = null; }
+  stop() { this.on = false; this.out = null; this.level = -1e9; this.mesh.visible = false; uLv.value.x = 0; }
   get left() { return Math.max(0, this.p.K.T - this.t); }
   // gy = road height under the car. Returns 'wet' while the car stands in lava, 'win' or 'toast' once, when the round is decided
   update(dt, P, gy) {
     this.mesh.position.set(P.x, this.level, P.z); if (!this.on) return '';
-    if (this.out) { this.level -= dt * this.fall; if ((this.outT -= dt) <= 0) this.stop(); return ''; }
+    if (this.out) { uLv.value.x = Math.max(0, uLv.value.x - dt / DRAIN); this.level -= dt * this.fall; if ((this.outT -= dt) <= 0) this.stop(); return ''; }
+    this.rivers(P); uLv.value.x = Math.min(1, this.t / HEAD * 0.8 + 0.15);
     this.t += dt; const lv = this.p.lv, i = Math.min(lv.length - 1, Math.floor(this.t)), K = this.p.K, pr = this.p.prof; let want = lv[i] + ((lv[i + 1] ?? lv[i]) - lv[i]) * (this.t % 1);
     let bd = 900, at = -1; for (let k = Math.max(0, this.at - 8); k < Math.min(pr.length, this.at + 30); k++) { const d = (pr[k][2] - P.x) ** 2 + (pr[k][3] - P.z) ** 2; if (d < bd) { bd = d; at = k; } }
     if (at >= 0) { this.at = Math.max(this.at, at); if (this.t > HEAD) want = Math.max(want, Math.min(this.p.end, this.p.low[at] - (at >= pr.length - 4 ? K.last : Math.min(CHASE, K.under)))); } // a quick driver is chased too
+    // another hill is fine: when the car is off the suggested way but high enough, the lava stops short of where it is
+    if (bd >= 900 && gy - this.p.base >= K.climb) { this.own = Math.min(this.own, gy - K.last); if (!this.ownAt || Math.hypot(P.x - this.ownAt[0], P.z - this.ownAt[1]) > 25) { this.ownAt = [P.x, P.z]; this.mx = undefined; } } else if (bd < 900) this.own = Infinity; want = Math.min(want, this.own);
     this.level += this.t < HEAD ? Math.max(0, Math.min(6, (want - this.level) / 2)) * dt : Math.max(0, Math.min(2.2, (want - this.level) / 1.5)) * dt; // swells up during the head start, then follows
-    const wet = this.level > gy + 0.1; this.cook = Math.max(0, this.cook + (wet ? dt : -dt * 0.5));
-    this.safeT = gy > this.p.end + this.p.K.last * 0.5 && this.t > HEAD ? this.safeT + dt : 0;
+    const wet = this.t > HEAD && (this.level > gy + 0.1 || this.inRiver(P)); this.cook = Math.max(0, this.cook + (wet ? dt : -dt * 0.5));
+    this.safeT = !wet && gy > Math.min(this.own, this.p.end) + this.p.K.last * 0.5 && this.t > HEAD ? this.safeT + dt : 0;
     if (this.cook > 3) return this.finish('toast'); if (this.safeT > 5 || this.t >= this.p.K.T) return this.finish(wet ? 'toast' : 'win');
     return wet ? 'wet' : '';
+  }
+  // nearest dry spot of the suggested way, to put a toasted family down on: [x, z, dx, dz]
+  dry() {
+    const pr = this.p.prof; let k = this.at; while (k < pr.length - 1 && pr[k][1] < this.level + 0.4) k++; k = Math.min(k, pr.length - 2); let n = k + 1; while (n < pr.length - 1 && pr[n][0] - pr[k][0] < 4) n++; while (k > 0 && pr[n][0] - pr[k][0] < 4) k--; const a = pr[k], b = pr[n], l = Math.hypot(b[2] - a[2], b[3] - a[3]) || 1; return [a[2], a[3], (b[2] - a[2]) / l, (b[3] - a[3]) / l];
   }
   finish(r) { this.out = r; this.outT = DRAIN; this.fall = (this.level - this.p.lv[0] + 25) / DRAIN; return r; }
 }
