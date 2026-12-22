@@ -8,6 +8,7 @@
 import { stateOf } from './receipt.js';
 import { trailsFromOSM } from './trails.js';
 import { sampleGrid } from './dem1m.js';
+import { buildingsIn, cleanHeights, wallOf, slopeOf } from './homes.js';
 import { LiveAerial } from './aerial-live.js';
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
 const TILE = 300, PACK = 3, MAX_SPAN = 9000; // metres
@@ -148,6 +149,8 @@ export async function buildLive(fromQ, toQ, say = () => { }) {
   const M = 900; // margin around both points
   const xs0 = Math.min(pa[0], pb[0]) - M, xs1 = Math.max(pa[0], pb[0]) + M, zs0 = Math.min(pa[1], pb[1]) - M, zs1 = Math.max(pa[1], pb[1]) + M;
   const [w, n] = proj.inv(xs0, zs0), [e, s] = proj.inv(xs1, zs1), bbox = { w, s, e, n };
+  const stop = new AbortController(), late = setTimeout(() => stop.abort(), 35000); // real heights are a bonus: without them the town still builds
+  const homes = buildingsIn(bbox, undefined, stop.signal).catch(e => { console.warn('no measured heights: ' + e.message); return []; }).finally(() => clearTimeout(late));
   const osm = await overpass(bbox, say);
   say('Building the road network…');
   const els = osm.elements || [];
@@ -203,17 +206,42 @@ export async function buildLive(fromQ, toQ, say = () => { }) {
   };
   // ---- buildings ----
   say('Placing buildings…');
-  const blds = [], bG = new Map();
+  const blds = [], bG = new Map(), slope = slopeOf(A.st || B.st), extra = await homes;
+  const add = b => { blds.push(b); const q = gk(Math.floor(b.cx / G), Math.floor(b.cz / G)); let l = bG.get(q); if (!l) bG.set(q, l = []); l.push(blds.length - 1); };
+  // measured heights: by OpenStreetMap number when the file has it, else the outline under the middle of the building
+  const eG = new Map(), byWay = new Map(); for (const e of extra) { e.p = simpRing(e.ll.map(q => P(...q)), 0.6); if (e.p.length < 3) continue; [e.cx, e.cz] = centroid(e.p); e.A = area(e.p); if (e.way) byWay.set(e.way, e); const q = gk(Math.floor(e.cx / G), Math.floor(e.cz / G)); let l = eG.get(q); if (!l) eG.set(q, l = []); l.push(e); }
+  const measured = (id, p, c, ar) => { let e = byWay.get(id); if (!e) for (let i = Math.floor(c[0] / G) - 1; i <= Math.floor(c[0] / G) + 1; i++) for (let j = Math.floor(c[1] / G) - 1; j <= Math.floor(c[1] / G) + 1; j++) for (const o of eG.get(gk(i, j)) || []) if (!e && o.A > ar * 0.5 && o.A < ar * 2 && dist([o.cx, o.cz], c) < 6) e = o; if (e) e.used = true; return e; };
+  const raw = [];
   for (const wy of bldWays) {
     const t = wy.tags; let p = wy.geometry.map(g => P(g.lon, g.lat)); p = simpRing(p, 0.6); if (p.length < 3) continue;
-    const ar = area(p); if (ar < 8) continue;
+    const ar = area(p); if (ar < 8) continue; const c = centroid(p), e = measured(wy.id, p, c, ar);
     let h = parseFloat(t.height); if (!(h > 0)) { const lv = parseFloat(t['building:levels']); h = lv > 0 ? lv * 3.2 + (t['roof:shape'] && t['roof:shape'] !== 'flat' ? 1.5 : 0) : NaN; }
-    const bt = t.building, small = ['shed', 'garage', 'garages', 'carport', 'greenhouse', 'roof', 'hut', 'cabin', 'barn'].includes(bt);
-    if (!(h > 0)) h = small || ar < 45 ? 3 : (['house', 'detached', 'residential', 'semidetached_house', 'bungalow', 'yes'].includes(bt) && ar < 400 ? 6.5 : 8);
-    const resid = ['house', 'detached', 'residential', 'semidetached_house', 'bungalow', 'terrace', 'farm'].includes(bt) || (bt === 'yes' && ar < 300);
-    let cat; if (small || ar < 45) cat = 'shed'; else if (resid && ar < 450) cat = ar < 130 ? 'house_s' : ar < 230 ? 'house_m' : 'house_l'; else cat = h < 8 ? 'bld_s' : h < 14 ? 'bld_m' : h < 24 ? 'bld_t' : 'bld_vt';
-    const c = centroid(p), b = { p, c: cat, h: +Math.min(h, 400).toFixed(1), cx: c[0], cz: c[1] }; blds.push(b);
-    const q = gk(Math.floor(c[0] / G), Math.floor(c[1] / G)); let l = bG.get(q); if (!l) bG.set(q, l = []); l.push(blds.length - 1);
+    const tag = h > 0, sure = tag && parseFloat(t['building:levels']) > 0; // a height alone is often a bulk import from an aerial scan, trees included; counted floors come from a person
+    raw.push({ p, c, t: t.building, h: tag ? h : e?.h || null, src: tag ? 'OpenStreetMap' : e?.src || '', sure });
+  }
+  // buildings with a courtyard, which OpenStreetMap keeps in another list, and houses it does not have yet (found on satellite photos by Microsoft, Google or Esri)
+  const rG = new Map(); for (const b of raw) { const q = gk(Math.floor(b.c[0] / G), Math.floor(b.c[1] / G)); let l = rG.get(q); if (!l) rG.set(q, l = []); l.push(b); }
+  for (const e of extra) {
+    if (!e.A || e.used || e.osm && e.way || e.A < 20 || e.cx < xs0 || e.cx > xs1 || e.cz < zs0 || e.cz > zs1) continue; let hit = false; const i0 = Math.floor(e.cx / G), j0 = Math.floor(e.cz / G);
+    for (let i = i0 - 1; i <= i0 + 1; i++) for (let j = j0 - 1; j <= j0 + 1; j++) for (const b of rG.get(gk(i, j)) || []) hit ||= pip(b.p, e.cx, e.cz) || pip(e.p, ...b.c) || e.p.some(q => pip(b.p, ...q)) || b.p.some(q => pip(e.p, ...q));
+    if (hit || e.p.some((q, i) => { const o = e.p[(i + 1) % e.p.length]; return [q, [(q[0] + o[0]) / 2, (q[1] + o[1]) / 2]].some(v => { const m = nearRoad(...v, 30); return m && m[0] < m[3].w / 2 + 0.5; }); })) continue;
+    const mid = nearRoad(e.cx, e.cz, 60); if (mid && pip(e.p, mid[1], mid[2])) continue; // never on a road
+    raw.push({ p: e.p, c: [e.cx, e.cz], t: 'yes', h: e.h, src: e.src, sure: false });
+  }
+  cleanHeights(raw);
+  const attached = b => { const i0 = Math.floor(b.c[0] / G), j0 = Math.floor(b.c[1] / G); for (let i = i0 - 1; i <= i0 + 1; i++) for (let j = j0 - 1; j <= j0 + 1; j++) for (const o of rG.get(gk(i, j)) || []) if (o !== b && o.A > 45 && dist(o.c, b.c) < 45 && o.p.some(q => b.p.some((v, k) => segDist(q[0], q[1], v, b.p[(k + 1) % b.p.length])[0] < 0.7))) return true; return false; };
+  for (const b of raw) {
+    const ar = b.A, bt = b.t, small = ['shed', 'garage', 'garages', 'carport', 'greenhouse', 'roof', 'hut', 'cabin', 'barn'].includes(bt), home = ['house', 'detached', 'residential', 'semidetached_house', 'bungalow', 'terrace', 'farm'].includes(bt);
+    let resid = home;
+    if (bt === 'yes' && ar < 450) { // a plain outline: a house, unless it stands on a main road or is too tall for one
+      const m = nearRoad(...b.c, 120), side = !m || ['residential', 'unclassified', 'track'].includes(m[3].c), minor = side || (ar < 300 && ['tertiary', 'secondary', 'service'].includes(m[3].c)), tall = b.h || 0;
+      resid = ar < 300 ? tall < 9.5 || (tall < 13.5 && !(m && ['primary', 'trunk'].includes(m[3].c))) : side && tall < 13.5;
+      if (!resid && !b.sure && minor && !attached(b)) { resid = true; b.h = Math.min(b.h, 10); } // free-standing, house-sized, on a side street: that height is trees
+    }
+    const h = b.h || (small || ar < 45 ? 3 : home || (bt === 'yes' && ar < 400) ? 6.5 : 8); let c, d = { h: +Math.min(h, 400).toFixed(1) };
+    if (small || ar < 45) c = 'shed'; else if (resid && ar < 450) c = ar < 130 ? 'house_s' : ar < 230 ? 'house_m' : 'house_l'; else c = h < 8 ? 'bld_s' : h < 14 ? 'bld_m' : h < 24 ? 'bld_t' : 'bld_vt';
+    if (c === 'shed' || c.startsWith('house')) { const [w, top] = wallOf(b, slope), lim = c === 'shed' ? 3.4 : ar < 130 && !b.sure ? 6.2 : 9; d = { wh: +Math.min(w, lim).toFixed(2), h: +Math.min(top, lim + 4).toFixed(1) }; }
+    add({ p: b.p, c, cx: b.c[0], cz: b.c[1], ...d });
   }
   const nearBld = (x, z, R) => { const out = []; for (let i = Math.floor((x - R) / G); i <= Math.floor((x + R) / G); i++) for (let j = Math.floor((z - R) / G); j <= Math.floor((z + R) / G); j++) { const l = bG.get(gk(i, j)); if (l) out.push(...l); } return out; };
   // ---- stores / gas / food (toilets) ----
@@ -263,7 +291,7 @@ export async function buildLive(fromQ, toQ, say = () => { }) {
   say('Cutting the map into tiles…');
   const tiles = new Map(), tk = (x, z) => Math.floor(x / TILE) + ',' + Math.floor(z / TILE), T = k => { let t = tiles.get(k); if (!t) tiles.set(k, t = { own: [], b: [], t: [] }); return t; };
   edges.forEach((e, ei) => { T(tk(...e.p[0])).own.push(ei); for (const q of e.p) T(tk(...q)); });
-  for (const b of blds) { const d = { p: b.p, c: b.c, h: b.h }; if (b.s !== undefined) d.s = b.s; T(tk(b.cx, b.cz)).b.push(d); }
+  for (const b of blds) { const d = { p: b.p, c: b.c, h: b.h }; if (b.wh) d.wh = b.wh; if (b.s !== undefined) d.s = b.s; T(tk(b.cx, b.cz)).b.push(d); }
   // trees: random but repeatable, never on roads, buildings or water
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   for (const [k, t] of tiles) {
@@ -285,7 +313,7 @@ export async function buildLive(fromQ, toQ, say = () => { }) {
   const short = s => s.length > 48 ? s.slice(0, 46) + '…' : s;
   const dest = [{ name: short(A.label), node: na, x: nodes[na][0], z: nodes[na][1], st: A.st }, { name: short(B.label), node: nb, x: nodes[nb][0], z: nodes[nb][1], st: B.st }];
   const xsN = nodes.map(q => q[0]), zsN = nodes.map(q => q[1]);
-  const meta = { origin: [lon0, lat0], tile: TILE, pack: PACK, nodes, edges, specials, water, tiles: index, dest, live: true,
+  const meta = { slope, origin: [lon0, lat0], tile: TILE, pack: PACK, nodes, edges, specials, water, tiles: index, dest, live: true,
     bounds: [Math.min(...xsN), Math.min(...zsN), Math.max(...xsN), Math.max(...zsN)] };
   // ---- elevation grids: 20 m everywhere + 5 m regions (same layout the shipped 10 m layer uses) ----
   const em = 1500, ex0 = Math.floor((xs0 - em) / 20) * 20, ez0 = Math.floor((zs0 - em) / 20) * 20;

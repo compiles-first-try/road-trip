@@ -5,6 +5,8 @@ import * as THREE from 'three';
 import * as GFX from './gfx.js';
 import { Trails } from './trails.js';
 import { MeshBuf, addBuilding } from './buildings.js';
+import { guessRoof, joinParts } from './roofs.js';
+import { wallStyle, CODE, MIX } from './walls.js';
 
 // asphalt as it looks in the aerial photo (fresh black, worn grey), kept dark enough for the lane paint to read
 const roadTone = e => { if (!(e.ac >= 0)) return 0; const f = v => Math.round(Math.min(120, Math.max(76, 52 + v * 0.42))); return f(e.ac >> 16) << 16 | f(e.ac >> 8 & 255) << 8 | f(e.ac & 255); };
@@ -134,7 +136,7 @@ export class World {
       m = JSON.parse(new TextDecoder().decode(buf));
     }
     this.trails = new Trails(src ? src.trails : await fetch('data/trails.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : []).catch(() => []));
-    this.meta = m; this.nodes = m.nodes; this.edges = m.edges; this.specials = m.specials; this.dest = m.dest;
+    this.slope = m.slope || 0.57; this.meta = m; this.nodes = m.nodes; this.edges = m.edges; this.specials = m.specials; this.dest = m.dest;
     this.tileSize = m.tile; this.pack = m.pack || 3; this.packs = new Map(); this.tileExists = new Set(m.tiles.map(([x, z]) => x + ',' + z));
     if (!m.wt) for (const e of this.edges) e.w = +(e.w * 1.15).toFixed(2); // guessed widths: a little wider for drivability. Surveyed widths (meta.wt) are used as they are
     // edges: cumulative lengths, bbox, bridge/tunnel ranges (metres along the edge)
@@ -805,6 +807,13 @@ export class World {
     }
     this.pumpStart();
   }
+  // whose wall materials and colours the houses here get: the state at the nearer end of the trip. Typed coordinates
+  // come without a state, so they get the US average inside the lower 48; other countries ('') keep the plain colours
+  wallState(x, z) {
+    const n = this.dest.reduce((a, d) => Math.hypot(d.x - x, d.z - z) < Math.hypot(a.x - x, a.z - z) ? d : a); if (n.st) return CODE[n.st] ? n.st : '';
+    if (!this.meta.live) return 'Connecticut';
+    const [lon, lat] = this.meta.origin; return lon > -125 && lon < -66.9 && lat > 24.5 && lat < 49.4 ? 'US' : '';
+  }
   // is the land right around this spot built, with its roads and paint?
   ready(px, pz) {
     if (!this.dem) return true; const T = this.tileSize;
@@ -1029,6 +1038,7 @@ export class World {
     const B = new MeshBuf(), buildings = [], bushes = [], btri = (a, b, c, color) => B.tri(a, b, c, color), box = (x, z, w, dd, y0, y1, color, ang) => B.box(x, z, w, dd, y0, y1, color, ang);
     const wc = new THREE.Color(), rc = new THREE.Color(), hasPaint = !!d.g;
     const C_POST = new THREE.Color(0x3a3a3a), C_POLE = new THREE.Color(0x6b5038), C_LAMP = new THREE.Color(0x9aa0a6), C_BULB = new THREE.Color(0xfff2b0), C_SIGN = new THREE.Color(0x0f5c34);
+    const st = this.wallState((d.x + .5) * this.tileSize, (d.z + .5) * this.tileSize), plaster = (MIX[CODE[st]]?.[0][4] || 0) >= 25;
     for (const b of d.b) {
       const pts = b.p, n = pts.length; if (n < 3) continue;
       let cx = 0, cz = 0; for (const p of pts) { cx += p[0]; cz += p[1]; } cx /= n; cz /= n;
@@ -1036,12 +1046,18 @@ export class World {
       wc.setHex(sp ? SPECIAL[sp.k].color : pal[Math.floor(rand(0) * pal.length)]);
       const isHouse = (b.c.startsWith('house') || b.c === 'shed') && !sp, h = sp ? Math.max(b.h, 5) : b.h;
       const gh = pts.map(p => this.h(p[0], p[1])), gmin = Math.min(...gh) - 1.5, G = Math.max(...gh) + 0.2; // sink into the slope, sit on its high side
-      // lidar-measured buildings: b.ez = eave elevation (m, same datum as the ground), b.rv = roof rise above the eave at each corner, b.rf = roof facets
-      const LID = b.ez !== undefined && b.ez > G + 1.5, wallH = LID ? b.ez - G : isHouse ? Math.max(b.c === 'shed' ? 2.1 : 2.6, h * 0.62) : h, top = G + wallH;
-      rc.setHex(isHouse || b.rf ? HOUSE_ROOFS[Math.floor(hash(Math.round(cx * 3 - cz)) * HOUSE_ROOFS.length)] : sp ? 0xd8d8d6 : 0x6f7073);
+      // laser-measured buildings: b.w = one entry per wing [roof type, ridge direction, ridge offset, slope, eave elevation (m, same datum as the ground), outline when there is more than one wing]
+      // (four-sided roofs: 10 to 24% of sloped roofs in 8 laser-measured places, so 15%)
+      // others: b.wh = wall height (m) when known, and a likely roof
+      let parts = b.w && b.w[0][4] > G + 1.5 ? b.w.map(([t, a, o, s, y, p]) => ({ p: p || pts, t, a, o, s, y: Math.max(y, G + 1.9) })) : null;
+      if (!parts) { const y = G + (b.wh || (isHouse ? Math.max(b.c === 'shed' ? 2.1 : 2.6, h * 0.62) : h)); parts = isHouse ? guessRoof(pts, this.slope, b.c !== 'shed' && rand(303) < 0.15) : [{ p: pts, t: 'flat' }]; for (const q of parts) q.y = y; }
+      joinParts(parts); const top = Math.max(...parts.map(q => q.y)), pitched = parts.some(q => q.t !== 'flat');
+      rc.setHex(isHouse || pitched ? HOUSE_ROOFS[Math.floor(hash(Math.round(cx * 3 - cz)) * HOUSE_ROOFS.length)] : sp ? 0xd8d8d6 : 0x6f7073);
       if (b.rc >= 0) rc.setHex(GFX.paveTone(b.rc, 62)); // real roof colour from the aerial photo
+      let style = isHouse && b.c !== 'shed' && st ? wallStyle(st, rand(301), rand(302), cx, cz) : null; // walls people build with in this state
+      if (b.wc >= 0) style = { m: b.m ?? style?.m ?? 0, c: b.wc }; // the house's own measured colour, once we have it
       const q = isHouse || !sp ? this.roadQuery(cx, cz, 60) : this.roadQuery(cx, cz, 90);
-      const ridge = addBuilding(B, { b: LID ? b : { ...b, rf: null, ez: undefined }, G, gh, gmin, wallH, top, rv: LID && b.rv ? b.rv : null, wc, rc, sp, isHouse, q, rand });
+      const ridge = addBuilding(B, { b, G, gmin, parts, style, warm: this.slope < 0.36, plaster, h: (x, z) => this.h(x, z), wc, rc, sp, isHouse, q, rand });
       if (isHouse && b.c !== 'shed') {
         if (q && q.d > 6 && q.d < 55) {
           const nx = (cx - q.px) / q.d, nz = (cz - q.pz) / q.d, edgeOff = q.e.w / 2;

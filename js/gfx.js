@@ -96,7 +96,12 @@ export function buildingMaterial() {
           diffuseColor.rgb = mix(vec3(0.86,0.85,0.82), inside, glass); gGlass = glass; }
         else if (k == 4) { vec2 b = vec2(along / 0.42, vW.y / 0.14); float r = floor(b.y); b.x += mod(r, 2.0) * 0.5; float fade = 1.0 - smoothstep(0.3, 0.9, max(fwidth(b.x), fwidth(b.y)));
           float t = h21(vec2(floor(b.x), r)); vec2 f = fract(b); float m = max(1.0 - step(0.06, f.x), 1.0 - step(0.14, f.y));
-          diffuseColor.rgb = mix(diffuseColor.rgb * mix(1.0, 0.75 + 0.5 * t, fade), vec3(0.55,0.52,0.48), m * 0.55 * fade); diffuseColor.rgb *= mix(0.78, 1.0, smoothstep(-0.4, 1.8, vK.y)); }
+          diffuseColor.rgb = mix(diffuseColor.rgb * mix(1.0, 0.75 + 0.5 * t, fade), vec3(0.55,0.52,0.48), mix(0.105, m * 0.55, fade)); diffuseColor.rgb *= mix(0.78, 1.0, smoothstep(-0.4, 1.8, vK.y)); }
+        else if (k == 9) { vec2 q = vec2(along, vW.y); diffuseColor.rgb *= 0.95 + 0.07 * vnoise(q * 17.0) + 0.05 * vnoise(q * 1.1); diffuseColor.rgb *= mix(0.80, 1.0, smoothstep(-0.3, 1.1, vK.y)); }
+        else if (k == 10 || k == 13) { vec2 sz = k == 10 ? vec2(0.41, 0.205) : vec2(0.52, 0.27); vec2 b = vec2(along, vW.y) / sz; float r = floor(b.y); b.x += mod(r, 2.0) * 0.5 + (k == 13 ? h21(vec2(r, 1.7)) : 0.0); float fade = 1.0 - smoothstep(0.3, 0.9, max(fwidth(b.x), fwidth(b.y))), t = h21(vec2(floor(b.x), r)); vec2 f = fract(b); float m = max(1.0 - step(0.035, f.x), 1.0 - step(0.06, f.y));
+          diffuseColor.rgb *= mix(1.0, k == 10 ? 0.97 + 0.05 * t : 0.72 + 0.5 * t, fade); diffuseColor.rgb *= 1.0 - (k == 10 ? 0.16 : 0.35) * m * fade; diffuseColor.rgb *= mix(0.80, 1.0, smoothstep(-0.3, 1.2, vK.y)); }
+        else if (k == 11 || k == 12) { float ex = k == 11 ? 0.15 : 0.11; if (k == 11) { float row = floor(vW.y / ex), fade = 1.0 - smoothstep(0.25, 0.8, fwidth(vW.y / ex)); diffuseColor.rgb *= mix(1.0, 0.82 + 0.34 * h21(vec2(floor(along / 0.16 + h21(vec2(row, 2.0)) * 3.0), row)), fade); }
+          diffuseColor.rgb *= 1.0 - 0.28 * band(vW.y / ex, 0.16); float fd = 1.0 - smoothstep(0.32, 0.36, vK.y); vec3 conc = vec3(0.36,0.35,0.33) * (0.85 + 0.3 * vnoise(vec2(along, vW.y) * 3.0)); diffuseColor.rgb = mix(diffuseColor.rgb, conc, fd); diffuseColor.rgb *= mix(0.74, 1.0, smoothstep(-0.4, 1.6, vK.y)); }
         else if (k == 5) { diffuseColor.rgb *= 0.78 + 0.4 * fbm(vW.xz * 0.6) + 0.1 * vnoise(vW.xz * 7.0); }
         else if (k == 6) { vec2 uv = vK.yz; float e = min(uv.x, 1.0 - uv.x); if (e < 0.12 || uv.y > 0.94) diffuseColor.rgb = vec3(0.86,0.85,0.82);
           else { vec2 p = vec2((uv.x - 0.12) / 0.76 * 2.0, uv.y * 2.6); vec2 f = fract(p); float q = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)); diffuseColor.rgb *= 0.78 + 0.3 * smoothstep(0.12, 0.2, q);
