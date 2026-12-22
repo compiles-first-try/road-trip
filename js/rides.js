@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z), UP = V(0, 1, 0);
-class Parts { // collects coloured pieces and merges them into one mesh
+export class Parts { // collects coloured pieces and merges them into one mesh
   constructor() { this.P = []; this.N = []; this.C = []; }
   add(g0, color, m) {
     const g = g0.index ? g0.toNonIndexed() : g0; if (m) g.applyMatrix4(m); const c = new THREE.Color(color), p = g.attributes.position.array, n = g.attributes.normal.array;

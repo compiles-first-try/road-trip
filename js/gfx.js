@@ -199,6 +199,33 @@ export function glossy(mat) {
   });
 }
 
+// a player's own paint: every spot that shows the factory colour gets the new colour, pattern and finish; glass, lamps and trim stay
+export function paintSkin(old, o) {
+  const mat = new THREE.MeshStandardMaterial({ map: old.map || null, vertexColors: !!old.vertexColors, roughness: 0.55, metalness: 0.1 });
+  mat.userData.u = { uBase: { value: o.made ? new THREE.Color(o.base) : new THREE.Vector3(o.base.col / 16, 0.0625, (o.base.ref / 255) ** 2.2) }, uA: { value: new THREE.Color(o.color) }, uB: { value: new THREE.Color(o.color2) }, uKind: { value: new THREE.Vector2(o.finish, o.pattern) }, uDim: { value: new THREE.Vector3(...o.size) }, uTo: { value: o.to } };
+  return patch(mat, 'rt-skin' + (o.made ? 'm' : ''), {
+    vHead: 'uniform mat4 uTo; varying vec3 vCp; varying vec3 vCn;', vMain: 'vCp = (uTo * vec4(position, 1.0)).xyz; vCn = normalize(mat3(uTo) * normal);',
+    fHead: 'uniform vec3 uBase; uniform vec3 uA; uniform vec3 uB; uniform vec2 uKind; uniform vec3 uDim; varying vec3 vCp; varying vec3 vCn; float gPaint = 0.0; vec3 gCol = vec3(0.0);',
+    color: `{ float tone = 1.0; ${o.made ? 'gPaint = 1.0 - smoothstep(0.015, 0.05, distance(diffuseColor.rgb, uBase));' : 'gPaint = step(uBase.x, vMapUv.x) * step(vMapUv.x, uBase.x + uBase.y) * step(vMapUv.y, 0.5); tone = clamp(dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1)) / uBase.z, 0.55, 1.35); float up = step(0.4375, vMapUv.x) * step(vMapUv.x, 0.5) * step(0.5, vMapUv.y) * step(vMapUv.y, 0.8) * step(0.50, vCp.y / uDim.y); tone = mix(tone, 0.92 + 0.1 * vCn.y, up * (1.0 - gPaint)); gPaint = max(gPaint, up);'} vec3 q = vCp; float k = uKind.y, m = 0.0, sd = smoothstep(0.35, 0.6, abs(vCn.x)), w = 0.012, h = q.y / uDim.y, z = q.z / uDim.z + 0.5, bk = step(vCn.z, -0.5), sy = uDim.y * (uDim.y < 1.5 ? 0.53 : 0.43), wt = uDim.y < 1.5 ? 0.64 : 0.56; vec3 b = uB;
+      if (k > 0.5 && k < 1.5) m = (1.0 - smoothstep(0.10, 0.10 + w, abs(abs(q.x) - 0.17))) * (1.0 - sd);
+      else if (k > 1.5 && k < 2.5) m = max(sd, bk) * max(1.0 - smoothstep(0.055, 0.055 + w, abs(q.y - sy)), 1.0 - smoothstep(0.015, 0.015 + w, abs(q.y - sy + 0.11)));
+      else if (k > 2.5 && k < 3.5) m = 1.0 - smoothstep(0.0, w, q.y - uDim.y * 0.46);
+      else if (k > 3.5 && k < 4.5) { float a = mix(q.x, q.y, sd) * 7.0, t = abs(fract(a + 0.22 * sin(mix(z, h, bk) * 17.0)) - 0.5) * 2.0, e = 0.80 - 0.26 * t * t - 0.10 * vnoise(vec2(floor(a) * 3.1, 2.0)); z = mix(z, 1.02 - h * 0.62, bk); m = smoothstep(e, e + 0.02, z); b = mix(uB, mix(uB, vec3(1.0, 0.80, 0.25), 0.6), smoothstep(0.82, 1.0, z)); }
+      else if (k > 4.5 && k < 5.5) { vec2 c = (sd > 0.5 ? q.zy : abs(vCn.z) > 0.8 ? q.xy : q.xz) + 0.037; float ck = mod(floor(c.x * 5.0) + floor(c.y * 5.0), 2.0); m = ck; }
+      else if (k > 5.5 && k < 6.5) { float n = vnoise(q.zy * 2.1 + 7.0) * abs(vCn.x) + vnoise(q.xz * 2.1 + 3.0) * abs(vCn.y) + vnoise(q.xy * 2.1 + 5.0) * abs(vCn.z); n /= abs(vCn.x) + abs(vCn.y) + abs(vCn.z); m = smoothstep(0.56, 0.58, n); }
+      else if (k > 6.5 && k < 7.5) { vec3 p3 = q * 2.6; float n = (vnoise(p3.zy + 7.0) + vnoise(p3.xz + 3.0) + vnoise(p3.xy + 5.0)) / 3.0; m = smoothstep(0.49, 0.50, n); b = mix(uB, uA * 0.35, smoothstep(0.58, 0.59, n)); }
+      else if (k > 7.5) { z = mix(z, q.x / uDim.x + 0.5, bk); float in1 = step(0.24, h) * step(h, wt) * step(0.07, z) * step(z, 0.93); m = max(sd, bk) * in1; float pl = fract(q.y * 7.0), gr = vnoise(vec2(mix(q.z, q.x, bk) * 1.6, q.y * 46.0)); b = vec3(0.23, 0.105, 0.035) * (0.7 + 0.7 * gr) * (1.0 - 0.45 * step(0.92, pl)); float fr = max(step(wt - 0.03, h), max(step(h, 0.265), max(step(z, 0.085), step(0.915, z)))); b = mix(b, vec3(0.52, 0.33, 0.14), fr); }
+      gCol = mix(uA, b, m); if (uKind.x > 1.5 && uKind.x < 2.5) { vec3 an = abs(vCn); vec2 fp = an.x > max(an.y, an.z) ? vCp.zy : an.y > an.z ? vCp.xz : vCp.xy; float fl = vnoise(fp * 34.0); gCol = gCol * (0.66 + 0.42 * fl) + (gCol * 0.8 + 0.10) * smoothstep(0.66, 0.84, fl); } if (uKind.x > 0.5 && uKind.x < 1.5) gCol = mix(gCol, vec3(dot(gCol, vec3(0.33))), 0.18) * 0.82 + 0.035;
+      gCol *= tone; diffuseColor.rgb = mix(diffuseColor.rgb, gCol, gPaint); }`,
+    out: `{ vec3 V = normalize(vW - cameraPosition), N = normalize(vNw); if (dot(N, V) > 0.0) N = -N; vec3 R = reflect(V, N); R.y += (vCp.y / uDim.y - 0.52) * 1.5 * (1.0 - abs(vCn.y)) + 0.30 * sin(vCp.z * 2.3 + vCp.x) * abs(vCn.y); R = normalize(R); float ct = max(0.0, dot(-V, N)), f = uKind.x * gPaint, matte = step(0.5, f) * step(f, 1.5), metal = step(1.5, f) * step(f, 2.5), pearl = step(2.5, f) * step(f, 3.5), chrome = step(3.5, f);
+      vec3 env = R.y > 0.0 ? skyCol(R) : mix(vec3(0.45,0.52,0.5), vec3(0.09,0.10,0.08), clamp(-R.y * 3.0, 0.0, 1.0));
+      if (chrome > 0.5) env = mix(vec3(0.05, 0.055, 0.06) + 0.35 * smoothstep(-0.15, -0.9, R.y), mix(vec3(0.95), env * 1.25, smoothstep(0.05, 0.55, R.y)), smoothstep(-0.05, 0.03, R.y + 0.05 * sin(R.x * 6.0)));
+      if (pearl > 0.5) { vec3 hue = 0.5 + 0.5 * cos(6.2832 * (ct * 0.9 + vec3(0.0, 0.33, 0.67)) + 1.0); outgoingLight = mix(outgoingLight, outgoingLight * 0.35 + dot(outgoingLight, vec3(0.45)) * hue * 1.5, 0.75); }
+      float fr = (0.10 + 0.6 * pow(1.0 - ct, 4.0)) * (1.0 - matte) + 0.22 * metal + 0.10 * pearl + 0.85 * chrome; outgoingLight = mix(outgoingLight, env * mix(vec3(1.0), mix(vec3(0.75), gCol * 1.5, 0.6), max(chrome, metal * 0.6)), min(fr, 0.95));
+      outgoingLight += vec3(1.0,0.93,0.8) * pow(max(0.0, dot(R, uSun)), mix(90.0, 30.0, metal)) * (0.9 + 0.7 * chrome) * (1.0 - matte); }`,
+  });
+}
+
 // ---------- trees ----------
 function merge(list) { // [{geo, color(fn)}] -> one indexed-free geometry with vertex colours
   const P = [], N = [], C = [];

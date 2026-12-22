@@ -80,6 +80,19 @@ button:focus-visible,select:focus-visible{outline:3px solid #ffe08a;outline-offs
 .row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
 .keys{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:15px;margin:10px 0}
 kbd{font:900 13px Nunito;background:#fff;color:#111;border-radius:6px;padding:2px 7px;box-shadow:0 2px 0 #888;white-space:nowrap}
+#paintGo{margin-top:10px;width:100%}
+#modalcard.wide{max-width:980px;padding:0;overflow:hidden}
+body.atpaint .hud{display:none!important}
+.ps{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);height:min(600px,92vh)}
+.ps .view{position:relative;background:#3a4757;touch-action:none;cursor:grab;min-height:0;overflow:hidden}.ps canvas{position:absolute;inset:0;width:100%;height:100%}.ps .pn{position:absolute;left:14px;top:10px;font:900 18px Nunito;text-shadow:0 2px 4px #000;pointer-events:none}
+.ps .opts{display:flex;flex-direction:column;min-height:0;min-width:0;padding:12px 14px}.ps .tabs{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px}.ps .tabs button{background:#243041;padding:8px 4px;font-size:16px}.ps .tabs button[aria-selected=true]{background:#ffe08a;color:#111}
+.ps .body{flex:1;overflow:auto;min-height:0;padding:10px 6px 22px;scrollbar-width:thin;scrollbar-color:#ffe08a #1d2631;-webkit-mask:linear-gradient(#000 calc(100% - 22px),transparent);mask:linear-gradient(#000 calc(100% - 22px),transparent)}.ps .lab{display:block;margin:8px 0 6px;font-size:16px}.ps .lab:first-child{margin-top:0}.ps small{opacity:.85}
+.sw{display:grid;grid-template-columns:repeat(7,1fr);gap:8px}.sw button{min-height:0;aspect-ratio:1;padding:0;border-radius:50%;box-shadow:inset 0 0 0 2px rgba(255,255,255,.35)}.sw button[aria-pressed=true]{box-shadow:0 0 0 3px #141a22,0 0 0 6px #ffe08a}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{background:#243041;padding:8px 13px;font-size:16px}.chips button[aria-pressed=true],.part[aria-pressed=true]{box-shadow:inset 0 0 0 3px #ffe08a}
+.part{display:grid;grid-template-columns:34px 1fr auto;gap:8px;align-items:center;text-align:left;background:#1d2631;padding:8px 10px;width:100%}.part i{font-style:normal;font-size:24px}.part b,.part small{display:block}.part small{font:700 13px/1.25 Nunito}.part em{font-style:normal;color:#ffe08a}
+.ps .pay{display:flex;flex-wrap:wrap;gap:8px;border-top:2px solid #2c3a4d;padding-top:10px}.ps .pay [data-a=buy]{flex:1}.ps .pay small{flex-basis:100%;font:800 14px Nunito}
+@media (max-height:480px){.ps{height:96vh}.ps .opts{padding:8px 12px}.ps .tabs button{padding:4px;min-height:36px}.ps .body{padding-top:8px}.ps .lab{margin:5px 0 4px;font-size:14px}.ps .sw{grid-template-columns:repeat(7,34px);justify-content:space-between;gap:6px}.ps .chips{gap:6px}.ps .chips button{padding:4px 9px;font-size:14px;min-height:36px}.ps .pay{padding-top:7px;gap:6px}.ps .pay button{min-height:38px;padding:4px 14px}.ps .pay small{font-size:12px}}
+@media (max-width:640px) and (orientation:portrait){.ps{grid-template-columns:1fr;grid-template-rows:34vh minmax(0,1fr);height:92vh}}
 .shop{display:grid;gap:8px;margin:10px 0}
 .item{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;background:#1d2631;border-radius:12px;padding:10px 12px}
 .item b{font-size:17px}.item small{display:block;opacity:.8;font-size:14px}
@@ -230,6 +243,7 @@ body.touch.portrait .row3{grid-template-columns:1fr 1fr}body.touch.portrait .row
       <label class="chk"><input type="checkbox" id="urgeOn"> Keep the urge meter on (bathroom emergencies)</label></div>
   </div>
   <label id="carsLbl">Vehicle</label><div id="cars" role="radiogroup" aria-labelledby="carsLbl"></div>
+  <button type="button" id="paintGo" class="alt">🎨 Paint and parts</button>
   <details class="fold" id="how"><summary>🎮 How to play</summary>
   <p class="touchhelp">◀ ▶ steer on the left, GAS and BRAKE on the right. Other buttons show up when you need them, and the one you need most turns yellow. <b>Tap the map</b> to zoom it: C = shop, FIX = repairs, WC = toilet. Tap the yellow box to use a toilet or shop. In Free roam, the pause menu starts Floor is lava. <b>Turn your phone sideways</b> for the best view.</p>
   <div class="keys">

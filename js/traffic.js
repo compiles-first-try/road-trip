@@ -13,15 +13,18 @@ export async function loadCarModels(names) {
   await Promise.all(names.map(n => loader.loadAsync(`models/cars/${n}.glb`).then(g => {
     const root = g.scene, box = new THREE.Box3().setFromObject(root), size = box.getSize(new THREE.Vector3());
     let body = null, tex = null; root.traverse(o => { if (o.isMesh) { o.castShadow = true; if (o.name.includes('body') || !body) body = o; tex = tex || o.material.map; } });
-    // the paint colour = the palette cell most of the body's vertices point at
+    // every colour of these models is a column of a 16-column picture, light at the top, dark below. The paint = the column that covers most of the body, in the upper half (grey undersides and glass sit elsewhere)
     let paint = null;
     if (tex && tex.image && body.geometry.attributes.uv) {
       const img = tex.image, cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
       const g2 = cv.getContext('2d', { willReadFrequently: true }); g2.drawImage(img, 0, 0); const px = g2.getImageData(0, 0, cv.width, cv.height).data;
-      const uv = body.geometry.attributes.uv, hist = new Map();
-      for (let i = 0; i < uv.count; i++) { const x = Math.min(cv.width - 1, Math.floor(uv.getX(i) * cv.width)), y = Math.min(cv.height - 1, Math.floor(uv.getY(i) * cv.height)), k = (y * cv.width + x) * 4, key = (px[k] << 16) | (px[k + 1] << 8) | px[k + 2]; hist.set(key, (hist.get(key) || 0) + 1); }
-      let best = 0; for (const [k, c] of hist) if (c > best) { best = c; paint = k; }
-      paint = { rgb: paint, cv, tex };
+      const ge = body.geometry.index ? body.geometry.toNonIndexed() : body.geometry, uv = ge.attributes.uv, p = ge.attributes.position, A = new Float64Array(16), Lu = new Float64Array(16), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+      for (let i = 0; i < uv.count; i += 3) {
+        const x = (uv.getX(i) + uv.getX(i + 1) + uv.getX(i + 2)) / 3, y = (uv.getY(i) + uv.getY(i + 1) + uv.getY(i + 2)) / 3, col = Math.floor(x * 16); if (y >= 0.5 || y < 0 || col < 2 || col > 15) continue;
+        a.fromBufferAttribute(p, i); b.fromBufferAttribute(p, i + 1).sub(a); c.fromBufferAttribute(p, i + 2).sub(a); const ar = b.cross(c).length(), k = (Math.floor(y * cv.height) * cv.width + Math.floor(x * cv.width)) * 4; A[col] += ar; Lu[col] += ar * (0.3 * px[k] + 0.6 * px[k + 1] + 0.1 * px[k + 2]);
+      }
+      let col = -1; for (let k = 0; k < 16; k++) if (A[k] > 0 && (col < 0 || A[k] > A[col])) col = k;
+      if (col >= 0) paint = { col, ref: Lu[col] / A[col], cv, tex };
     }
     MODELS[n] = { root, size, paint };
   }).catch(e => console.warn('car model', n, e))));
@@ -30,14 +33,15 @@ export async function loadCarModels(names) {
 function paintedTexture(name, color) {
   const M = MODELS[name], key = name + ':' + color; if (!M.paint) return null;
   let t = PAINT.get(key); if (t) return t;
-  const { cv, rgb, tex } = M.paint, c2 = document.createElement('canvas'); c2.width = cv.width; c2.height = cv.height;
-  const g = c2.getContext('2d'); g.drawImage(cv, 0, 0); const d = g.getImageData(0, 0, c2.width, c2.height), p = d.data;
-  const r0 = rgb >> 16 & 255, g0 = rgb >> 8 & 255, b0 = rgb & 255, r1 = color >> 16 & 255, g1 = color >> 8 & 255, b1 = color & 255;
-  for (let i = 0; i < p.length; i += 4) if (p[i] === r0 && p[i + 1] === g0 && p[i + 2] === b0) { p[i] = r1; p[i + 1] = g1; p[i + 2] = b1; }
-  g.putImageData(d, 0, 0);
+  const { cv, col, ref, tex } = M.paint, c2 = document.createElement('canvas'); c2.width = cv.width; c2.height = cv.height;
+  const g = c2.getContext('2d'); g.drawImage(cv, 0, 0); const cw = cv.width / 16, d = g.getImageData(col * cw, 0, cw, cv.height / 2), p = d.data;
+  const r1 = color >> 16 & 255, g1 = color >> 8 & 255, b1 = color & 255;
+  for (let i = 0; i < p.length; i += 4) { const f = (0.3 * p[i] + 0.6 * p[i + 1] + 0.1 * p[i + 2]) / ref; p[i] = Math.min(255, r1 * f); p[i + 1] = Math.min(255, g1 * f); p[i + 2] = Math.min(255, b1 * f); } // keeps the model's own light and dark
+  g.putImageData(d, col * cw, 0);
   t = new THREE.CanvasTexture(c2); t.flipY = tex.flipY; t.colorSpace = tex.colorSpace; t.magFilter = tex.magFilter; t.minFilter = tex.minFilter; t.generateMipmaps = tex.generateMipmaps;
   PAINT.set(key, t); return t;
 }
+export function paintOf(n) { const p = MODELS[n]?.paint; return p ? { col: p.col, ref: p.ref } : null; } // where the paint sits in a model's colour picture
 export function hasModel(n) { return !!MODELS[n]; }
 // a model scaled to len x width x height metres, nose toward +z, wheels on y = 0
 function modelMesh(name, color, len, width, height) {

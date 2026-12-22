@@ -23,6 +23,7 @@ const GENERIC = { gas: 'Gas Station', store: 'Corner Store', food: 'Diner', csv:
 const SHOPS = { car_repair: 'auto', car_parts: 'auto', tyres: 'auto', hardware: 'hard', doityourself: 'hard', bicycle: 'bike', charity: 'bargain', second_hand: 'bargain', variety_store: 'bargain', farm: 'farm', library: 'public', car_wash: 'wash' };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function twice(url, opt) { try { return await getJSON(url, opt); } catch (e) { await sleep(2500); return getJSON(url, opt); } } // the free address services sometimes refuse one request and take the next
 async function getJSON(url, opt) { const r = await fetch(url, opt); if (!r.ok) throw new Error(`${r.status} from ${new URL(url).host}`); return r.json(); }
 
 // ---------- addresses ----------
@@ -33,10 +34,10 @@ export async function geocode(q, near) {
   try {
     // the destination prefers matches near the start (same town), but anything still matches
     const vb = near ? `&viewbox=${near.lon - 0.15},${near.lat + 0.12},${near.lon + 0.15},${near.lat - 0.12}` : '';
-    const j = await getJSON('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=0' + vb + '&q=' + encodeURIComponent(q), { headers: { 'Accept-Language': 'en' } });
+    const j = await twice('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=0' + vb + '&q=' + encodeURIComponent(q), { headers: { 'Accept-Language': 'en' } });
     if (j.length) return { lat: +j[0].lat, lon: +j[0].lon, label: j[0].display_name.split(',').slice(0, 3).join(','), st: stateOf(j[0].display_name) };
   } catch (e) { console.warn('nominatim', e); }
-  const p = await getJSON('https://photon.komoot.io/api/?limit=1&q=' + encodeURIComponent(q));
+  let p; try { p = await twice('https://photon.komoot.io/api/?limit=1&q=' + encodeURIComponent(q)); } catch (e) { console.warn('photon', e); throw new Error(`The address lookup is busy right now, so "${q}" could not be found yet. Wait a minute, then try again.`); }
   const f = p.features && p.features[0]; if (!f) throw new Error(`Could not find "${q}"`);
   const pr = f.properties; return { lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], label: [pr.name, pr.street, pr.city, pr.state].filter(Boolean).join(', '), st: stateOf(pr.state) };
 }

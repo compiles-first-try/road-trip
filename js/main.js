@@ -1,6 +1,8 @@
 // Road Trip: East Hampton — game loop, player car, poop meter, shops, HUD.
 import * as THREE from 'three';
 import { skyMaterial, uT, SUN_DIR, HORIZON, setSimple, setLeaves } from './gfx.js';
+import { lookOf, dress, partStats, plain } from './mods.js';
+import { PaintShop } from './paintshop.js';
 import { Weather } from './weather.js';
 import { Precip } from './precip.js';
 import { World, SPECIAL } from './world.js';
@@ -75,7 +77,7 @@ const KIDS = {
 const DEFAULT_PROFILE = { money: 50, owned: ['minivan'], car: 'minivan', upg: { engine: 0, tires: 0, armor: 0, seat: 0 }, inv: { mints: 1, fiber: 0, stopit: 0 }, best: {} };
 
 let profile = loadProfile();
-function mendProfile(p) { p.owned = p.owned.filter(k => CARS[k]); if (!p.owned.includes('minivan')) p.owned.unshift('minivan'); if (!p.owned.includes(p.car)) p.car = 'minivan'; return p; } // a car this version doesn't know must not stop the game
+function mendProfile(p) { p.owned = p.owned.filter(k => CARS[k]); if (!p.owned.includes('minivan')) p.owned.unshift('minivan'); if (!p.owned.includes(p.car)) p.car = 'minivan'; if (!Number.isFinite(p.money)) p.money = 50; for (const k of ['upg', 'inv']) for (const [n, v] of Object.entries(DEFAULT_PROFILE[k])) if (!Number.isFinite(p[k][n])) p[k][n] = v; return p; } // a car this version doesn't know must not stop the game
 function loadProfile() { try { const p = JSON.parse(localStorage.getItem('roadrage.profile')); if (p && Array.isArray(p.owned)) { for (const k of ['best', 'upg', 'inv']) if (!p[k] || typeof p[k] !== 'object') delete p[k]; return mendProfile({ ...structuredClone(DEFAULT_PROFILE), ...p }); } } catch (e) { } return structuredClone(DEFAULT_PROFILE); }
 function saveProfile() { try { localStorage.setItem('roadrage.profile', JSON.stringify(profile)); } catch (e) { } }
 window.claude?.hot?.snapshot?.(() => ({ profile }));
@@ -136,7 +138,11 @@ const P = { x: 0, z: 0, ang: 0, speed: 0, vx: 0, vz: 0, fx: 0, fz: 1, maxSpeed: 
 const keys = {};
 const ride = () => CARS[S.ride] || CARS[profile.car]; // S.ride = vehicle borrowed for free roam
 
+const rideKey = () => CARS[S.ride] ? S.ride : profile.car, look = () => lookOf(profile, S.ride && !profile.owned.includes(S.ride) ? '' : rideKey()); // paint and parts of the vehicle being driven
+
 // ---------------- player car ----------------
+// a vehicle standing at the origin, dressed in a given look: for the paint shop
+function modelOf(key, l) { const c = CARS[key], m = c.make ? MAKERS[c.make]() : makeCarMesh(c.color, { model: c.model, len: c.len, width: c.body[0], height: c.h }); return c.make || hasModel(c.model) ? dress(m, key, c, l) : m; }
 function buildPlayer() {
   if (P.mesh) scene.remove(P.mesh);
   const c = ride();
@@ -144,6 +150,7 @@ function buildPlayer() {
   const cg = new THREE.BoxGeometry(c.cab[0], c.cab[1], c.cab[2]); cg.translate(0, 0.35 + c.body[1] + c.cab[1] / 2, c.cab[3]);
   const real = c.make || c.model && hasModel(c.model);
   P.mesh = c.make ? MAKERS[c.make]() : real ? makeCarMesh(c.color, { model: c.model, len: c.len, width: c.body[0], height: c.h }) : makeCarMesh(c.color, { bodyGeo: bg, cabGeo: cg, len: c.len, width: c.body[0] });
+  if (real) dress(P.mesh, rideKey(), c, look()); P.mods = partStats(look());
   if (PHYS) { PHYS.makeCar(c, P.x, world.h(P.x, P.z) + 0.6, P.z, P.ang); P.teleport = true; }
   if (!real) { const glass = P.mesh.children[1]; glass.material = new THREE.MeshLambertMaterial({ color: 0x9fc3dc, transparent: true, opacity: 0.45 }); }
   // the kids: two little heads in the back, always fine
@@ -156,8 +163,8 @@ function buildPlayer() {
   scene.add(P.mesh);
 }
 function carStat() {
-  const c = ride(), u = profile.upg;
-  return { max: c.max * (1 + 0.08 * u.engine), accel: c.accel * (1 + 0.12 * u.engine), turn: c.turn, grip: 11 + u.tires * 2, armor: c.armor * (1 - 0.18 * u.armor), seat: (1 - 0.12 * u.seat) * (c.urge || 1) };
+  const c = ride(), u = profile.upg, m = P.mods || partStats(look());
+  return { max: c.max * (1 + 0.08 * u.engine), accel: c.accel * (1 + 0.12 * u.engine) * m.accel, turn: c.turn, grip: (11 + u.tires * 2) * m.grip, armor: c.armor * (1 - 0.18 * u.armor) * m.armor, seat: (1 - 0.12 * u.seat) * (c.urge || 1) };
 }
 
 // ---------------- markers ----------------
@@ -396,6 +403,7 @@ function setupMenu() {
     $('cars').scrollLeft = at;
   };
   $('cars').onclick = e => { const k = e.target.closest('button')?.dataset.car; if (!k) return; pick = k; if (profile.owned.includes(k)) { profile.car = k; saveProfile(); } refreshMenu(); $('cars').querySelector('[aria-checked=true]').focus(); };
+  $('paintGo').onclick = () => { $('menu').style.display = 'none'; openPaint(() => { $('modal').style.display = 'none'; S.lock = false; S.mode = 'menu'; $('menu').style.display = 'flex'; refreshMenu(); $('paintGo').focus({ preventScroll: true }); }); };
   refreshMenu = () => {
     const free = $('selMode').value === 'free'; if (S.mode !== 'menu') pick = profile.car; drawCars(free);
     if (free) { $('go').disabled = false; $('trip').textContent = 'Drive anywhere, in any vehicle. No timer.'; return; }
@@ -439,7 +447,7 @@ async function startTrip(a, b) {
   stopLava(); Object.assign(S, { run: (S.run || 0) + 1, off: 0, lavaT: 60 + Math.random() * 60, free: false, urgeOn: true, t: 0, urge: 15, rateMult: 1, phase: 'trip', fiberT: 0, stopT: 0, coffeeT: 0, checkT: 0, smokeT: 0, breakT: 100 + Math.random() * 40, waterT: 0, earned: 0, miss: 0, combo: 0, warned40: false, accident: false });
   Object.assign(P, { engine: 100, tires: 100, body: 100, speed: 0, vx: 0, vz: 0 });
   traffic.clear(); for (const c of cash) scene.remove(c); cash = []; resetClocks();
-  freshBoosts(); tally.reset(); tally.add('trips'); tally.state(world.dest[a].st || (LIVE ? '' : 'Connecticut')); saveProfile();
+  freshBoosts(); tally.reset(); tally.add('trips'); tally.state(world.dest[a].st || (LIVE ? '' : 'Connecticut')); profile.inv.mints = (profile.inv.mints || 0) + (partStats(look()).mints ? 1 : 0); saveProfile();
   buildPlayer();
   // place car at A facing along the first route edge. The heading comes first: the GPS avoids U-turns, so an old heading could give another route
   P.x = A.x; P.z = A.z; { const p0 = world.route(A.node, world.dest[b].node)?.pts, q0 = p0?.[Math.min(3, p0.length - 1)]; P.ang = q0 ? Math.atan2(q0[0] - P.x, q0[1] - P.z) : 0; P.fx = Math.sin(P.ang); P.fz = Math.cos(P.ang); }
@@ -513,8 +521,14 @@ function openShop(sp) {
     };
   });
 }
+// ---------------- paint shop ----------------
+let paintBack = null;
+const paint = new PaintShop({ renderer, build: modelOf, esc, sfx: n => sfx(n), money: () => profile.money, open: (h, bind) => openModal(h, bind, true, true), pay: n => { profile.money -= n; },
+  save: (k, l) => { profile.mods = { ...(profile.mods || {}) }; if (l) profile.mods[k] = l; else delete profile.mods[k]; saveProfile(); if (rideKey() === k) { const a = P.ang; buildPlayer(); P.ang = a; } },
+  done: () => { $('modalcard').classList.remove('wide'); document.body.classList.remove('atpaint'); paintBack(); } });
+function openPaint(back) { paintBack = back; document.body.classList.add('atpaint'); paint.start(profile, profile.car, CARS[profile.car].name); }
 function openGarage(sp) {
-  let h = `<h2>Garage</h2><p>You have <b>$${profile.money}</b></p><div class="shop">`;
+  let h = `<h2>Garage</h2><p>You have <b>$${profile.money}</b></p><div class="shop"><div class="item"><div><b>🎨 Paint and parts</b><small>Colors, patterns, wheels, spoiler, a very large duck</small></div><button data-a="paint">Open</button></div>`;
   for (const [k, u] of Object.entries(UPGRADES)) { const lv = profile.upg[k], cost = u.cost[lv]; h += `<div class="item"><div><b>${esc(u.name)}</b> · level ${lv}/3<small>${esc(u.desc)}</small></div>${lv < 3 ? `<button data-up="${k}" ${profile.money < cost ? 'disabled' : ''}>$${cost}</button>` : '<span>MAX</span>'}</div>`; }
   for (const [k, c] of Object.entries(CARS)) {
     const own = profile.owned.includes(k);
@@ -524,6 +538,7 @@ function openGarage(sp) {
     $('modalcard').onclick = e => {
       const b = e.target.closest('button'); if (!b) return;
       if (b.dataset.a === 'back') return openShop(sp);
+      if (b.dataset.a === 'paint') return openPaint(() => openGarage(sp));
       if (b.dataset.up) { const k = b.dataset.up, cost = UPGRADES[k].cost[profile.upg[k]]; profile.money -= cost; profile.upg[k]++; sfx('ding'); }
       if (b.dataset.car) { const k = b.dataset.car; profile.money -= CARS[k].price; profile.owned.push(k); profile.car = k; S.ride = null; buildPlayer(); toast(`New ride: ${CARS[k].name}!`, 'good'); }
       if (b.dataset.use) { profile.car = b.dataset.use; S.ride = null; buildPlayer(); }
@@ -648,7 +663,7 @@ let nearSpecial = null, lastStream = 0, lastMini = 0, lastRouteCheck = 0;
 function resetClocks() { lastStream = -1; lastRouteCheck = 0; }
 function update(dt) {
   S.t += dt; const st = carStat(); weather.step(dt); traffic.pace = weather.pace; const news = S.phase !== 'lava' && weather.news(); if (news) toast(...news);
-  const gr = weather.grip(profile.upg.tires); // 1 on a dry road, about half in deep snow
+  const gr0 = weather.grip(profile.upg.tires), gr = P.mods?.snow ? 1 - (1 - gr0) * 0.55 : gr0; // 1 on a dry road, about half in deep snow
   // --- input
   const thr = keys['w'] || keys['arrowup'] ? 1 : 0, brk = keys['s'] || keys['arrowdown'] ? 1 : 0;
   const steerIn = (keys['a'] || keys['arrowleft'] ? 1 : 0) - (keys['d'] || keys['arrowright'] ? 1 : 0), hand = keys[' '];
@@ -879,8 +894,8 @@ function render(dt) {
   // camera
   const spd = Math.abs(P.speed);
   const py = P.y || 0;
-  const [cd, ch] = ride().cam || [7, 3.4];
-  if (S.cam === 0) { camPos.set(P.x - P.fx * (cd + spd * 0.045), 0, P.z - P.fz * (cd + spd * 0.045)); camPos.y = Math.max(py + ch + spd * 0.02, world.h(camPos.x, camPos.z) + 2, lava.level + 1.6); }
+  let [cd, ch] = ride().cam || [7, 3.4]; const load = P.mods?.tall, upright = TOUCH && innerHeight > innerWidth; if (load && upright) cd += 1.6; // a loaded roof must not hide the road
+  if (S.cam === 0) { camPos.set(P.x - P.fx * (cd + spd * 0.045), 0, P.z - P.fz * (cd + spd * 0.045)); const tall = load ? upright ? 1.5 : 0.4 : 0; camPos.y = Math.max(py + ch + tall + spd * 0.02, world.h(camPos.x, camPos.z) + 2, lava.level + 1.6); }
   else camPos.set(P.x - P.fx * 4, py + 70, P.z - P.fz * 4);
   const k = 1 - Math.exp(-14 * dt); camera.position.lerp(camPos, S.mode === 'menu' ? 1 : k);
   camLook.set(P.x + P.fx * 14, world.h(P.x + P.fx * 14, P.z + P.fz * 14) + 1.2, P.z + P.fz * 14);
@@ -1040,6 +1055,7 @@ function frame(now) {
   if (S.mode === 'fight') { encounter.update(dt); S.urge = clamp(S.urge + (S.urgeOn ? 0.15 : 0) * dt, 0, 99); }
   if (S.mode === 'menu') { P.ang += dt * 0.1; P.fx = Math.sin(P.ang); P.fz = Math.cos(P.ang); if (now - lastMini > 400) world.update(P.x, P.z, P.x, P.z); }
   if (S.mode !== 'loading' && S.mode !== 'settle') { // covered: all the time goes to building
+    if (paint.on) paint.render(dt);
     render(dt);
     if (now - lastMini > 100) { lastMini = now; hud(); minimap(); }
   }
@@ -1057,7 +1073,7 @@ const QS = new URLSearchParams(location.search), LIVE = QS.get('from') && QS.get
       await world.load(null, src);
     } else await world.load(b => $('loadbytes').textContent = `${Math.round(b / 1024)} KB of road map`);
   } catch (e) {
-    $('loadbytes').innerHTML = esc('Could not load the map: ' + e.message) + (LIVE ? '<br><br>Play-anywhere needs the Road Trip website (it downloads live map data). <a href="?" style="color:#ffd54a">Back to East Hampton</a>' : ''); console.error(e); return;
+    $('loadbytes').innerHTML = esc(/^(The address|Could not find|Type an)/.test(e.message) ? e.message : 'Could not load the map: ' + e.message) + '<br><br><button onclick="location.reload()">Try again</button>' + (LIVE ? '<br><br>Play-anywhere needs the Road Trip website (it downloads live map data). <a href="?" style="color:#ffd54a">Back to East Hampton</a>' : ''); console.error(e); return;
   }
   { const [lon, lat] = world.meta.origin; await world.ensureDem(world.dest[0].x, world.dest[0].z); weather = new Weather(lat, lon, world.hRaw(world.dest[0].x, world.dest[0].z)); world.warm = weather.cl.jan[1] > 48; $('selWhen').options[0].textContent = `Today (${new Date().toLocaleString('en-US', { month: 'long' })})`; }
   $('loadbytes').textContent = 'Loading 3D car models…';
@@ -1065,7 +1081,7 @@ const QS = new URLSearchParams(location.search), LIVE = QS.get('from') && QS.get
   $('loadbytes').textContent = 'Loading physics engine…';
   if (await loadRapier()) PHYS = new Physics(world);
   buildMarkers();
-  window.__rr = { get weather() { return weather; }, tally, encounter, pause, brawl, crash, visit, lava, callLava, step: update, render, cam: () => camera.position.toArray(), grass, buildPlayer, openShop, addMoney, startFree, startTrip, endTrip, codeBrown, routeRepair, toggleHoldIt, mirror, CARS, borrow: k => { S.ride = k; buildPlayer(); }, renderer, S, P, world, traffic, profile: () => profile, get phys() { return PHYS; } };
+  window.__rr = { paint, openPaint, modelOf, get weather() { return weather; }, tally, encounter, pause, brawl, crash, visit, lava, callLava, step: update, render, cam: () => camera.position.toArray(), grass, buildPlayer, openShop, addMoney, startFree, startTrip, endTrip, codeBrown, routeRepair, toggleHoldIt, mirror, CARS, borrow: k => { S.ride = k; buildPlayer(); }, renderer, S, P, world, traffic, profile: () => profile, get phys() { return PHYS; } };
   const A = world.dest[0]; P.x = A.x; P.z = A.z; S.goal = { name: '', x: A.x, z: A.z };
   buildPlayer(); world.update(P.x, P.z, P.x, P.z);
   $('loading').style.display = 'none';
