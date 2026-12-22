@@ -1,0 +1,1 @@
+{"x0": -8100, "z0": -6300, "step": 20, "nx": 721, "nz": 721, "fine": {"step": 10, "size": 1800, "n": 181, "rx": 8, "rz": 8}, "fine2": {"step": 2, "size": 900, "n": 451, "rx": 16, "rz": 16, "enc": "cm"}, "source": "USGS 3DEP 1m DEM, CT_Statewide_C16 (CT Statewide Lidar 2016, QL2), NAVD88"}

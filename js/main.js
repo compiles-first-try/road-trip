@@ -1,0 +1,845 @@
+// Road Trip: East Hampton — game loop, player car, poop meter, shops, HUD.
+import * as THREE from 'three';
+import { World, SPECIAL } from './world.js';
+import { Traffic, makeCarMesh, pointAhead, carCircles, loadCarModels, hasModel, CAR_MODELS } from './traffic.js';
+import { Encounter } from './encounter.js';
+import { loadRapier, Physics } from './physics.js';
+let PHYS = null; // Rapier physics (null = built-in arcade physics fallback)
+
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const MPH = 2.237;
+
+// ---------------- data ----------------
+const CARS = {
+  minivan: { name: 'Family Minivan', price: 0, max: 33, accel: 7, turn: 1.0, armor: 1.0, color: 0x3d6fa8, model: 'van', h: 1.75, len: 5.1, body: [2.0, 1.0, 5.1], cab: [1.9, 0.85, 3.5, -0.2] },
+  wagon: { name: 'Station Wagon', price: 200, max: 37, accel: 8.5, turn: 1.12, armor: 1.0, color: 0x6b8f5e, model: 'suv', h: 1.6, len: 4.9, body: [1.9, 0.8, 4.9], cab: [1.8, 0.65, 3.0, -0.4] },
+  pickup: { name: 'Big Pickup Truck', price: 350, max: 35, accel: 8, turn: 0.95, armor: 0.55, color: 0x8a2b2b, model: 'truck', h: 1.9, len: 5.6, body: [2.05, 1.0, 5.6], cab: [1.95, 0.8, 1.9, 0.9] },
+  coupe: { name: 'Sports Coupe', price: 600, max: 47, accel: 12, turn: 1.25, armor: 1.5, color: 0xf2c230, model: 'sedan-sports', h: 1.3, len: 4.4, body: [1.9, 0.6, 4.4], cab: [1.65, 0.45, 1.9, -0.3] },
+};
+const UPGRADES = {
+  engine: { name: 'Engine tune', desc: '+8% top speed, +12% acceleration', cost: [80, 140, 220] },
+  tires: { name: 'Grippy tires', desc: 'Better grip, less off-road slowdown, fewer flats', cost: [60, 110, 170] },
+  armor: { name: 'Bumper armor', desc: '-18% crash damage', cost: [70, 120, 190] },
+  seat: { name: 'Clench-o-Matic seat', desc: 'Urge rises 12% slower', cost: [90, 150, 240] },
+};
+const ITEMS = {
+  mints: { name: 'Clench Mints', price: 10, desc: 'Urge -15 right away', key: '1' },
+  fiber: { name: 'Fiber Freeze Bar', price: 20, desc: 'Urge rises half as fast for 60 s', key: '2' },
+  stopit: { name: 'Stop-It Max', price: 35, desc: 'Urge frozen for 45 s', key: '3' },
+  sushi: { name: 'Gas Station Sushi', price: 3, desc: 'So cheap! (Terrible idea: urge +25)' },
+  coffee: { name: 'Large Coffee', price: 4, desc: '+15% top speed for 30 s, but urge +10' },
+};
+const SHOP = { csv: ['mints', 'fiber', 'stopit'], gas: ['mints', 'sushi', 'coffee'], store: ['mints', 'fiber', 'coffee'], food: ['coffee', 'sushi'] };
+const KIDS = {
+  idle: ['Are we there yet?', 'Leo is touching me!', 'Dad, what is that smell?', 'Can we get McDoodles?', 'I spy... a tree.', 'Mom said you drive like grandpa.'],
+  crash: ['AGAIN! AGAIN!', 'Whoa! We are fine!', 'Do a flip next time!', 'That was awesome!'],
+  fight: ['GET HIM DAD!', 'Block! BLOCK!', 'I am telling Mom!', 'Use the juice box!'],
+  fightwin: ['DAD IS A LEGEND!', 'Flawless victory!', 'Can we do that again?'],
+  poopwin: ['Dad won with POOP!', 'He ran away from the smell!', 'Best. Trip. EVER.', 'Can we open a window now?'],
+  rage: ['That man is SO mad!', 'Why is he yelling at us?', 'Go faster, Dad!', 'He has a milkshake!'],
+  brown: ['Dad is making the face...', 'Ewww, hurry!', 'Do NOT do it in the car!', 'Pull over! PULL OVER!'],
+  toilet: ['Phew. That was close.', 'I have to go too now.', 'That took forever!', 'We are telling Mom.'],
+  water: ['Is this a boat now?', 'Cool, a lake!', 'My shoes are wet!'],
+  miss: ['Woooah!', 'So close!', 'Do it again!'],
+};
+const DEFAULT_PROFILE = { money: 50, owned: ['minivan'], car: 'minivan', upg: { engine: 0, tires: 0, armor: 0, seat: 0 }, inv: { mints: 1, fiber: 0, stopit: 0 }, best: {} };
+
+let profile = loadProfile();
+function loadProfile() { try { const p = JSON.parse(localStorage.getItem('roadrage.profile')); if (p && p.owned) return { ...structuredClone(DEFAULT_PROFILE), ...p }; } catch (e) { } return structuredClone(DEFAULT_PROFILE); }
+function saveProfile() { try { localStorage.setItem('roadrage.profile', JSON.stringify(profile)); } catch (e) { } }
+window.claude?.hot?.snapshot?.(() => ({ profile }));
+if (window.claude?.hot?.ready) window.claude.hot.ready(d => { if (d?.profile?.owned) { profile = d.profile; refreshMenu?.(); } });
+
+// ---------------- three ----------------
+const TOUCH = matchMedia('(pointer:coarse)').matches || 'ontouchstart' in window || /[?&]touch/.test(location.search);
+const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: !TOUCH, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(TOUCH ? 1.5 : 2, devicePixelRatio));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+const SHADOWS = !TOUCH && !/[?&]shadows=off/.test(location.search);
+if (SHADOWS) { renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; }
+// sky: gradient dome that follows the camera; fog fades distant hills into the horizon colour
+const HORIZON = 0xc4d8e6;
+const scene = new THREE.Scene(); scene.background = new THREE.Color(HORIZON);
+scene.fog = new THREE.Fog(HORIZON, TOUCH ? 300 : 450, TOUCH ? 2600 : 4800);
+const camera = new THREE.PerspectiveCamera(62, 1, 0.5, 9000);
+const sky = new THREE.Mesh(new THREE.SphereGeometry(8000, 32, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { top: { value: new THREE.Color(0x3f78c4) }, hor: { value: new THREE.Color(HORIZON) } },
+  vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: 'uniform vec3 top; uniform vec3 hor; varying vec3 vP; void main(){ float t = pow(clamp(vP.y,0.0,1.0),0.55); gl_FragColor = vec4(mix(hor, top, t), 1.0); }',
+})); sky.renderOrder = -1; sky.frustumCulled = false; scene.add(sky);
+// lighting: low hemisphere fill + strong low-angle sun so slopes read as light and shade
+scene.add(new THREE.HemisphereLight(0xdbe9ff, 0x50603a, 0.95));
+const SUN_DIR = new THREE.Vector3(-0.55, 0.62, 0.56).normalize(); // afternoon sun from the south-west, ~38 degrees up
+const sun = new THREE.DirectionalLight(0xfff0d8, 2.7); sun.position.copy(SUN_DIR).multiplyScalar(400); scene.add(sun); scene.add(sun.target);
+if (SHADOWS) { sun.castShadow = true; const sc = sun.shadow.camera; sun.shadow.mapSize.set(2048, 2048); sc.left = sc.bottom = -90; sc.right = sc.top = 90; sc.near = 10; sc.far = 900; sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6; }
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  document.body.classList.toggle('touch', TOUCH);
+  document.body.classList.toggle('compact', TOUCH && (innerHeight < 600 || innerWidth < 760));
+  document.body.classList.toggle('portrait', TOUCH && innerHeight > innerWidth);
+}
+addEventListener('resize', resize); resize();
+
+const world = new World(scene); world.setTouch(TOUCH); world.shadows = SHADOWS;
+const game = { toast, sfx, kidSay, nearMiss, coneHit, splat, addMoney, brawl, get phys() { return PHYS; } };
+const traffic = new Traffic(scene, world, game);
+const encounter = new Encounter(game);
+function brawl(c) {
+  if (S.mode !== 'drive') return;
+  S.mode = 'fight'; P.speed = 0; P.vx = P.vz = 0; kidSay('rage');
+  encounter.start('fight', c.name, res => {
+    S.mode = 'drive';
+    if (res === 'understood') { traffic.remove(c); addMoney(20); toast(`The ${c.name} backs off. "Been there, buddy." He even tossed you napkins. +$20`, 'good'); kidSay('poopwin'); return; }
+    if (res === 'escape') { c.closeT = -4; toast('You floored it! He is still coming…', 'warn'); P.speed = 8; return; }
+    traffic.remove(c);
+    if (res === 'win') { addMoney(40); toast(`K.O.! The ${c.name} limps back to his car. +$40`, 'good'); kidSay('fightwin'); }
+    else { profile.money = Math.max(0, profile.money - 25); saveProfile(); P.body = Math.max(5, P.body - 20); S.t += 10; toast('You lost the fight. -$25, +10 s, and a dent.', 'bad'); }
+  }, { poop: S.accident });
+}
+
+// ---------------- state ----------------
+const S = { steer: 0, free: false, urgeOn: true, mapZoom: 0, mode: 'loading', t: 0, urge: 15, urgeRate: 0.3, rateMult: 1, phase: 'trip', fiberT: 0, stopT: 0, coffeeT: 0, checkT: 0, smokeT: 0,
+  breakT: 50, waterT: 0, flatHold: 0, earned: 0, miss: 0, combo: 0, comboT: 0, cam: 0, mute: false, A: 0, B: 1, route: null, goal: null, toiletTarget: null, warned40: false, kidT: 8, accident: false };
+const P = { x: 0, z: 0, ang: 0, speed: 0, vx: 0, vz: 0, fx: 0, fz: 1, maxSpeed: 33, engine: 100, tires: 100, body: 100, mesh: null, offroad: false };
+const keys = {};
+
+// ---------------- player car ----------------
+function buildPlayer() {
+  if (P.mesh) scene.remove(P.mesh);
+  const c = CARS[profile.car];
+  const bg = new THREE.BoxGeometry(...c.body); bg.translate(0, 0.35 + c.body[1] / 2, 0);
+  const cg = new THREE.BoxGeometry(c.cab[0], c.cab[1], c.cab[2]); cg.translate(0, 0.35 + c.body[1] + c.cab[1] / 2, c.cab[3]);
+  const real = c.model && hasModel(c.model);
+  P.mesh = real ? makeCarMesh(c.color, { model: c.model, len: c.len, width: c.body[0], height: c.h }) : makeCarMesh(c.color, { bodyGeo: bg, cabGeo: cg, len: c.len, width: c.body[0] });
+  if (PHYS) { PHYS.makeCar(c, P.x, world.h(P.x, P.z) + 0.6, P.z, P.ang); P.teleport = true; }
+  if (!real) { const glass = P.mesh.children[1]; glass.material = new THREE.MeshLambertMaterial({ color: 0x9fc3dc, transparent: true, opacity: 0.45 }); }
+  // the kids: two little heads in the back, always fine
+  const headG = new THREE.SphereGeometry(0.26, 10, 8);
+  if (!real) for (const [x, col] of [[-0.42, 0xf1c27d], [0.42, 0xc68642]]) { const h = new THREE.Mesh(headG, new THREE.MeshLambertMaterial({ color: col })); h.position.set(x, 0.35 + c.body[1] + 0.25, c.cab[3] - c.cab[2] * 0.25); P.mesh.add(h); }
+  // GPS arrow
+  const cs = new THREE.Shape(); cs.moveTo(0, 1.6); cs.lineTo(1.5, -0.6); cs.lineTo(0.55, -0.6); cs.lineTo(0, 0.3); cs.lineTo(-0.55, -0.6); cs.lineTo(-1.5, -0.6); cs.closePath();
+  const arrow = new THREE.Mesh(new THREE.ShapeGeometry(cs), new THREE.MeshBasicMaterial({ color: 0x35e0ff, transparent: true, opacity: 0.75, depthWrite: false, side: THREE.DoubleSide }));
+  arrow.rotation.x = -Math.PI / 2; const ag = new THREE.Group(); ag.add(arrow); scene.add(ag); P.arrow?.parent?.remove(P.arrow); P.arrow = ag;
+  scene.add(P.mesh);
+}
+function carStat() {
+  const c = CARS[profile.car], u = profile.upg;
+  return { max: c.max * (1 + 0.08 * u.engine), accel: c.accel * (1 + 0.12 * u.engine), turn: c.turn, grip: 11 + u.tires * 2, armor: c.armor * (1 - 0.18 * u.armor), seat: 1 - 0.12 * u.seat };
+}
+
+// ---------------- markers ----------------
+const ringGeo = new THREE.TorusGeometry(6, 0.35, 8, 32); ringGeo.rotateX(Math.PI / 2);
+const beamGeo = new THREE.CylinderGeometry(1.2, 1.2, 60, 12, 1, true); beamGeo.translate(0, 30, 0);
+const markers = [];
+function buildMarkers() {
+  for (const sp of world.specials) {
+    const col = SPECIAL[sp.k].color;
+    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: SPECIAL[sp.k].toilet ? 0xffe08a : 0xff4d6d }));
+    ring.position.set(sp.sx, 0.4, sp.sz);
+    const beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.25, depthWrite: false }));
+    beam.position.set(sp.sx, 0, sp.sz); beam.visible = false;
+    scene.add(ring, beam); markers.push({ sp, ring, beam });
+  }
+}
+const destBeam = new THREE.Mesh(new THREE.CylinderGeometry(3, 3, 120, 16, 1, true).translate(0, 60, 0), new THREE.MeshBasicMaterial({ color: 0x39d07a, transparent: true, opacity: 0.35, depthWrite: false }));
+scene.add(destBeam);
+let routeMesh = null;
+function drawRoute() {
+  if (routeMesh) { scene.remove(routeMesh); routeMesh.geometry.dispose(); routeMesh = null; }
+  if (!S.route) return;
+  const raw = S.route.pts, pts = [raw[0]], pos = [];
+  for (let i = 1; i < raw.length; i++) { const [x1, z1] = raw[i - 1], [x2, z2] = raw[i], n = Math.ceil(Math.hypot(x2 - x1, z2 - z1) / 6); for (let k = 1; k <= n; k++) pts.push([x1 + (x2 - x1) * k / n, z1 + (z2 - z1) * k / n]); }
+  drawRoute.ver = world.demVer; const Y = (x, z) => world.h(x, z) + 0.9;
+  for (let i = 1; i < pts.length; i++) {
+    const [x1, z1] = pts[i - 1], [x2, z2] = pts[i]; let dx = x2 - x1, dz = z2 - z1; const l = Math.hypot(dx, dz) || 1; const nx = -dz / l * 0.7, nz = dx / l * 0.7;
+    const y1 = Y(x1, z1), y2 = Y(x2, z2);
+    pos.push(x1 - nx, y1, z1 - nz, x1 + nx, y1, z1 + nz, x2 + nx, y2, z2 + nz, x1 - nx, y1, z1 - nz, x2 + nx, y2, z2 + nz, x2 - nx, y2, z2 - nz);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  routeMesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: S.phase === 'brown' ? 0xffb020 : 0x35e0ff, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 }));
+  scene.add(routeMesh);
+}
+
+// ---------------- cash pickups ----------------
+const cashTex = (() => { const cv = document.createElement('canvas'); cv.width = cv.height = 128; const g = cv.getContext('2d'); g.fillStyle = '#2fae5b'; g.beginPath(); g.arc(64, 64, 60, 0, 7); g.fill(); g.fillStyle = '#fff'; g.font = '900 84px Nunito, Arial'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('$', 64, 70); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+const cashMat = new THREE.SpriteMaterial({ map: cashTex });
+let cash = [], cashT = 2;
+function updateCash(dt) {
+  cashT -= dt;
+  if (cashT <= 0 && cash.length < 10) {
+    cashT = 2.5; let pt = S.route ? pointAhead(S.route, P, 150 + Math.random() * 350) : null;
+    if (!S.route) { const q = world.roadQuery(P.x + P.fx * 220 + (Math.random() - .5) * 200, P.z + P.fz * 220 + (Math.random() - .5) * 200, 60); if (q) pt = [q.px, q.pz]; }
+    if (pt && !cash.some(c => Math.hypot(c.position.x - pt[0], c.position.z - pt[1]) < 40)) { const s = new THREE.Sprite(cashMat); s.scale.set(2.4, 2.4, 1); s.position.set(pt[0] + (Math.random() - .5) * 3, 0, pt[1] + (Math.random() - .5) * 3); s.userData.g = world.h(s.position.x, s.position.z); scene.add(s); cash.push(s); }
+  }
+  for (const c of [...cash]) {
+    c.position.y = world.h(c.position.x, c.position.z) + 1.6 + Math.sin(S.t * 4 + c.id) * 0.3;
+    const d = Math.hypot(c.position.x - P.x, c.position.z - P.z);
+    if (d < 3.6) { addMoney(5); sfx('coin'); scene.remove(c); cash.splice(cash.indexOf(c), 1); }
+    else if (d > 700) { scene.remove(c); cash.splice(cash.indexOf(c), 1); }
+  }
+}
+
+// ---------------- audio ----------------
+let AC = null, eng = null;
+function initAudio() {
+  if (AC) return; try { AC = new AudioContext(); } catch (e) { return; }
+  // engine = low triangle "thrum" + soft sub sine + filtered saw for bite, all through one lowpass, with a slow wobble
+  const master = AC.createGain(); master.gain.value = 0; master.connect(AC.destination);
+  const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 400; lp.Q.value = 0.7; lp.connect(master);
+  const mk = (type, vol) => { const o = AC.createOscillator(), g = AC.createGain(); o.type = type; g.gain.value = vol; o.connect(g).connect(lp); o.start(); return o; };
+  const o1 = mk('triangle', 0.55), o2 = mk('sine', 0.5), o3 = mk('sawtooth', 0.08);
+  const lfo = AC.createOscillator(), lfoG = AC.createGain(); lfo.frequency.value = 9; lfoG.gain.value = 0.12; lfo.connect(lfoG).connect(master.gain); lfo.start();
+  // tire/wind hiss that grows with speed
+  const nb = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate), nd = nb.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  const ns = AC.createBufferSource(); ns.buffer = nb; ns.loop = true; const nf = AC.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 700; nf.Q.value = 0.6;
+  const ng = AC.createGain(); ng.gain.value = 0; ns.connect(nf).connect(ng).connect(AC.destination); ns.start();
+  eng = { o1, o2, o3, lp, master, ng, lfo };
+}
+function engineSound(spd, thr) {
+  if (!eng || !isFinite(spd)) return; const t = AC.currentTime;
+  const gears = [0, 9, 17, 25, 34, 99]; let gi = 0; while (spd > gears[gi + 1]) gi++;
+  const frac = (spd - gears[gi]) / (gears[gi + 1] - gears[gi]), rpm = 0.25 + 0.75 * Math.min(1, frac) + (thr ? 0.08 : 0);
+  const f = 32 + rpm * 70;
+  eng.o1.frequency.setTargetAtTime(f, t, 0.06); eng.o2.frequency.setTargetAtTime(f / 2, t, 0.06); eng.o3.frequency.setTargetAtTime(f, t, 0.06);
+  eng.lfo.frequency.setTargetAtTime(6 + rpm * 14, t, 0.1);
+  eng.lp.frequency.setTargetAtTime(220 + rpm * (thr ? 900 : 450), t, 0.08);
+  eng.master.gain.setTargetAtTime(S.mute || S.mode !== 'drive' ? 0 : 0.11 + (thr ? 0.07 : 0), t, 0.1);
+  eng.ng.gain.setTargetAtTime(S.mute || S.mode !== 'drive' ? 0 : Math.min(0.05, spd * 0.0014), t, 0.2);
+}
+function tone(freq, dur, type = 'square', vol = 0.08, when = 0, slide) {
+  if (!AC || S.mute) return; const o = AC.createOscillator(), g = AC.createGain(); o.type = type; o.frequency.setValueAtTime(freq, AC.currentTime + when);
+  if (slide) o.frequency.linearRampToValueAtTime(slide, AC.currentTime + when + dur);
+  g.gain.setValueAtTime(vol, AC.currentTime + when); g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + when + dur);
+  o.connect(g).connect(AC.destination); o.start(AC.currentTime + when); o.stop(AC.currentTime + when + dur + 0.05);
+}
+function noise(dur, vol = 0.2, lp = 1200, lpEnd) {
+  if (!AC || S.mute) return; const b = AC.createBuffer(1, AC.sampleRate * dur, AC.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); s.buffer = b; f.type = 'lowpass'; f.frequency.setValueAtTime(lp, AC.currentTime); if (lpEnd) f.frequency.linearRampToValueAtTime(lpEnd, AC.currentTime + dur);
+  g.gain.setValueAtTime(vol, AC.currentTime); g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + dur); s.connect(f).connect(g).connect(AC.destination); s.start();
+}
+function sfx(n, dist = 0) {
+  const v = clamp(1 - dist / 120, 0.1, 1);
+  if (n === 'honk') { tone(415, 0.35, 'square', 0.07); tone(523, 0.35, 'square', 0.05); }
+  else if (n === 'honkNPC') { tone(330, 0.3, 'square', 0.05 * v); tone(392, 0.3, 'square', 0.04 * v); }
+  else if (n === 'crash') noise(0.4, 0.35, 900);
+  else if (n === 'coin') { tone(988, 0.08, 'sine', 0.08); tone(1319, 0.15, 'sine', 0.08, 0.07); }
+  else if (n === 'rage') { tone(600, 0.25, 'sawtooth', 0.05, 0, 900); tone(900, 0.25, 'sawtooth', 0.05, 0.25, 600); }
+  else if (n === 'flush') noise(1.6, 0.25, 3000, 200);
+  else if (n === 'splat') noise(0.3, 0.3, 400);
+  else if (n === 'cone') tone(220, 0.1, 'triangle', 0.08);
+  else if (n === 'rumble') tone(70, 0.8, 'sawtooth', 0.08, 0, 45);
+  else if (n === 'punch') noise(0.12, 0.4, 600);
+  else if (n === 'block') tone(180, 0.12, 'square', 0.08);
+  else if (n === 'shot') noise(0.18, 0.45, 2500);
+  else if (n === 'alarm') { for (let i = 0; i < 3; i++) { tone(300, 0.18, 'square', 0.07, i * 0.3); tone(220, 0.18, 'square', 0.07, i * 0.3 + 0.15); } }
+  else if (n === 'ding') { tone(784, 0.1, 'sine', 0.08); tone(1047, 0.2, 'sine', 0.08, 0.1); }
+}
+
+// ---------------- HUD helpers ----------------
+function bigAlert(title, sub, small) {
+  const el = $('bigalert'); el.querySelector('b').textContent = title; el.querySelector('span').textContent = sub;
+  el.className = small ? 'small' : ''; el.style.display = 'block'; clearTimeout(bigAlert.t); bigAlert.t = setTimeout(() => el.style.display = 'none', small ? 3200 : 4500);
+}
+function toast(text, kind = '') {
+  const el = document.createElement('div'); el.className = 'toast ' + kind; el.textContent = text; $('toasts').prepend(el);
+  while ($('toasts').children.length > 4) $('toasts').lastChild.remove();
+  setTimeout(() => el.remove(), 3800);
+}
+let kidTimer = 0;
+function kidSay(kind) { const l = KIDS[kind]; const el = $('kidsay'); el.textContent = (Math.random() < .5 ? 'Mia: ' : 'Leo: ') + l[Math.floor(Math.random() * l.length)]; el.style.display = 'block'; kidTimer = 4; }
+function addMoney(n) { profile.money += n; S.earned += n; saveProfile(); }
+function nearMiss(c) {
+  S.combo = S.comboT > 0 ? S.combo + 1 : 1; S.comboT = 4; S.miss++;
+  const pay = 8 * S.combo; addMoney(pay); toast(`Close call! +$${pay}${S.combo > 1 ? ' (x' + S.combo + ' combo)' : ''}`, 'good'); if (Math.random() < .3) kidSay('miss');
+}
+function coneHit() { sfx('cone'); if (Math.random() < .3) toast('Cone bowling! Strike!', 'warn'); }
+function splat() { $('splat').style.opacity = 1; setTimeout(() => $('splat').style.opacity = 0, 2500); sfx('splat'); toast('Milkshake to the windshield!', 'bad'); S.urge += 2; }
+const fmtT = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+const fmtD = m => m > 950 ? (m / 1609).toFixed(1) + ' mi' : Math.round(m * 3.28 / 10) * 10 + ' ft';
+
+// ---------------- route / goals ----------------
+function setRoute(fromNode, toNode) { S.route = world.route(fromNode, toNode); drawRoute(); }
+function routeToGoal() { const from = world.nearestNode(P.x + P.fx * 15, P.z + P.fz * 15); setRoute(from, S.goal.node); }
+function nearestToilet() {
+  const cands = world.specials.filter(s => SPECIAL[s.k].toilet).map(s => ({ s, d: Math.hypot(s.sx - P.x, s.sz - P.z) })).sort((a, b) => a.d - b.d).slice(0, 4);
+  const from = world.nearestNode(P.x, P.z); let best = null;
+  for (const c of cands) { const n = world.nearestNode(c.s.sx, c.s.sz); const r = world.route(from, n); if (r && (!best || r.len < best.len)) best = { s: c.s, node: n, len: r.len }; }
+  return best;
+}
+function routeRepair() {
+  if (S.phase === 'brown') { toast('Toilet first!', 'warn'); return; }
+  const cands = world.specials.filter(s => s.k === 'gas').map(s => ({ s, d: Math.hypot(s.sx - P.x, s.sz - P.z) })).sort((a, b) => a.d - b.d).slice(0, 4);
+  const from = world.nearestNode(P.x, P.z); let best = null;
+  for (const c of cands) { const n = world.nearestNode(c.s.sx, c.s.sz), r = world.route(from, n); if (r && (!best || r.len < best.len)) best = { s: c.s, node: n, len: r.len }; }
+  if (!best) return;
+  S.phase = 'repair'; S.goal = { name: `${best.s.name} (repairs)`, node: best.node, x: best.s.sx, z: best.s.sz }; routeToGoal();
+  toast(`GPS: nearest repair shop is ${fmtD(best.len)} away`, 'good');
+}
+function codeBrown() {
+  S.phase = 'brown'; const t = nearestToilet(); if (!t) return;
+  S.toiletTarget = t.s; S.goal = { name: `${t.s.name} (toilet!)`, node: t.node, x: t.s.sx, z: t.s.sz, toilet: true };
+  routeToGoal(); kidSay('brown'); sfx('rumble'); sfx('alarm');
+  S.holdIt = false;
+  bigAlert('CODE BROWN!', `You need a toilet NOW. Follow the orange line to ${t.s.name}. Feeling brave? Press B (or "Hold it") to skip the toilet and race to ${world.dest[S.B]?.name || 'your destination'}.`);
+}
+// during Code Brown the player may gamble: skip the toilet and race to the destination (urge keeps rising; 100% = accident)
+function toggleHoldIt() {
+  if (S.phase !== 'brown' || S.free) { toast('Hold it: only during Code Brown', 'warn'); return; }
+  S.holdIt = !S.holdIt;
+  if (S.holdIt) { const B = world.dest[S.B]; S.goal = { name: `${B.name} (holding it!)`, node: B.node, x: B.x, z: B.z }; routeToGoal(); toast(`Holding it! Racing to ${B.name}. Don't let it hit 100%.`, 'warn'); kidSay('brown'); }
+  else { const t = nearestToilet(); if (!t) return; S.toiletTarget = t.s; S.goal = { name: `${t.s.name} (toilet!)`, node: t.node, x: t.s.sx, z: t.s.sz, toilet: true }; routeToGoal(); toast(`OK, OK. Toilet it is: ${t.s.name}.`, 'good'); }
+}
+function backToTrip() { if (S.free) { S.phase = 'trip'; S.goal = null; S.route = null; S.toiletTarget = null; drawRoute(); return; } S.phase = 'trip'; const B = world.dest[S.B]; S.goal = { name: B.name, node: B.node, x: B.x, z: B.z }; S.toiletTarget = null; routeToGoal(); }
+
+// next turn instruction from the route
+function nextTurn() {
+  const r = S.route; if (!r) return '';
+  let pi = 0, bd = Infinity; const pts = r.pts;
+  for (let i = 0; i < pts.length; i++) { const d = (pts[i][0] - P.x) ** 2 + (pts[i][1] - P.z) ** 2; if (d < bd) { bd = d; pi = i; } }
+  // walk steps to find which step pi is in
+  let idx = 0, si = 0; for (; si < r.steps.length; si++) { idx += world.edges[r.steps[si].e].p.length - 1; if (idx >= pi) break; }
+  const cur = world.edges[r.steps[si]?.e]; if (!cur) return '';
+  const label = e => e.n || e.r || 'unnamed road';
+  let dist = 0; { // remaining on current step
+    for (let i = pi + 1; i <= Math.min(idx, pts.length - 1); i++) dist += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  }
+  for (let k = si + 1; k < r.steps.length; k++) {
+    const prev = r.steps[k - 1], st = r.steps[k], e = world.edges[st.e], pe = world.edges[prev.e];
+    if (label(e) !== label(pe) || (e.r && e.r !== pe.r)) {
+      const a = prev.dir > 0 ? pe.p.slice(-2) : [pe.p[1], pe.p[0]], b = st.dir > 0 ? e.p.slice(0, 2) : [e.p[e.p.length - 1], e.p[e.p.length - 2]];
+      const d1 = [a[1][0] - a[0][0], a[1][1] - a[0][1]], d2 = [b[1][0] - b[0][0], b[1][1] - b[0][1]];
+      const cross = d1[0] * d2[1] - d1[1] * d2[0], dot = d1[0] * d2[0] + d1[1] * d2[1];
+      const ang = Math.atan2(cross, dot) * 180 / Math.PI; // + = right (x east, z south)
+      const how = Math.abs(ang) < 25 ? '⬆ Continue onto' : ang > 0 ? '➡ Turn right onto' : '⬅ Turn left onto';
+      return `${how} ${label(e)} in ${fmtD(dist)}`;
+    }
+    dist += e.L;
+  }
+  return `⬆ Stay on ${label(cur)}`;
+}
+
+// ---------------- menu ----------------
+let refreshMenu = null;
+function setupMenu() {
+  const opts = world.dest.map((d, i) => `<option value="${i}">${esc(d.name)}</option>`).join('');
+  $('selA').innerHTML = opts; $('selB').innerHTML = opts; $('selA').value = 0; $('selB').value = Math.min(4, world.dest.length - 1);
+  if (LIVE) { $('townName').textContent = 'your own map'; $('homeGo').hidden = false; $('fromIn').value = LIVE.from; $('toIn').value = LIVE.to; }
+  const goLive = () => { const f = $('fromIn').value.trim(), t = $('toIn').value.trim(); if (!f || !t) { $('trip').textContent = 'Type both addresses first.'; return; } location.search = '?' + new URLSearchParams({ from: f, to: t }); };
+  $('buildGo').onclick = goLive; for (const id of ['fromIn', 'toIn']) $(id).onkeydown = e => { if (e.key === 'Enter') goLive(); };
+  $('homeGo').onclick = () => { location.search = ''; };
+  refreshMenu = () => {
+    $('selCar').innerHTML = profile.owned.map(k => `<option value="${k}">${esc(CARS[k].name)}</option>`).join(''); $('selCar').value = profile.car;
+    if ($('selMode').value === 'free') { $('go').disabled = false; $('trip').textContent = 'No timer, no destination. Drive anywhere in town. Press M to zoom the map out.'; return; }
+    const a = +$('selA').value, b = +$('selB').value;
+    if (a === b) { $('trip').textContent = 'Pick two different places.'; $('go').disabled = true; return; }
+    const r = world.route(world.dest[a].node, world.dest[b].node); $('go').disabled = !r;
+    $('trip').textContent = r ? `Trip: ${fmtD(r.len)} on real roads · you have $${profile.money}` : 'No route found.';
+  };
+  for (const id of ['selA', 'selB']) $(id).onchange = refreshMenu;
+  const names = [...new Set(world.edges.filter(e => e.n && world.main[e.a]).map(e => e.n))].sort();
+  $('streets').innerHTML = names.map(n => `<option value="${esc(n)}">`).join('');
+  $('selMode').onchange = () => { const free = $('selMode').value === 'free'; $('tripOpts').hidden = free; $('freeOpts').hidden = !free; $('go').textContent = free ? 'Start exploring' : 'Start the trip'; refreshMenu(); };
+  $('selCar').onchange = () => { profile.car = $('selCar').value; saveProfile(); };
+  $('go').onclick = () => { initAudio(); goFullscreen(); if ($('selMode').value === 'free') startFree($('streetIn').value, $('urgeOn').checked); else startTrip(+$('selA').value, +$('selB').value); };
+  refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu';
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
+
+async function startTrip(a, b) {
+  await world.ensureDem(world.dest[a].x, world.dest[a].z);
+  S.A = a; S.B = b; const A = world.dest[a];
+  Object.assign(S, { free: false, urgeOn: true, t: 0, urge: 15, rateMult: 1, phase: 'trip', fiberT: 0, stopT: 0, coffeeT: 0, checkT: 0, smokeT: 0, breakT: 100 + Math.random() * 40, waterT: 0, earned: 0, miss: 0, combo: 0, warned40: false, accident: false });
+  Object.assign(P, { engine: 100, tires: 100, body: 100, speed: 0, vx: 0, vz: 0 });
+  traffic.clear(); for (const c of cash) scene.remove(c); cash = []; resetClocks();
+  buildPlayer();
+  // place car at A facing along the first route edge
+  P.x = A.x; P.z = A.z;
+  backToTrip();
+  const first = S.route?.pts[Math.min(3, S.route.pts.length - 1)];
+  if (first) P.ang = Math.atan2(first[0] - P.x, first[1] - P.z);
+  // urge tuned so Code Brown hits around 45-55% of the trip
+  const expected = (S.route?.len || 3000) / 17; S.urgeRate = clamp((60 - 15) / (0.5 * expected), 0.12, 0.5);
+  world.update(P.x, P.z, P.x, P.z);
+  $('menu').style.display = 'none'; S.mode = 'drive';
+  $('carname').textContent = CARS[profile.car].name;
+  toast(`Go! Get to ${world.dest[b].name}`, 'good'); kidSay('idle');
+}
+
+async function startFree(street, urgeOn) {
+  const want = String(street || '').trim().toLowerCase();
+  let es = world.edges.filter(e => e.n && e.n.toLowerCase() === want && world.main[e.a]);
+  if (!es.length && want) es = world.edges.filter(e => e.n && e.n.toLowerCase().includes(want) && world.main[e.a]);
+  if (!es.length) es = world.edges.filter(e => e.n === 'Main Street');
+  const e = es.sort((a, b) => b.L - a.L)[0], p = world.pointOnEdge(e, e.L / 2, 1); await world.ensureDem(p.x, p.z);
+  Object.assign(S, { t: 0, urge: 10, urgeRate: urgeOn ? 0.16 : 0, urgeOn, rateMult: 1, phase: 'trip', free: true, fiberT: 0, stopT: 0, coffeeT: 0, checkT: 0, smokeT: 0, breakT: 60 + Math.random() * 40, waterT: 0, earned: 0, miss: 0, combo: 0, warned40: false, accident: false, route: null, goal: null, toiletTarget: null });
+  Object.assign(P, { engine: 100, tires: 100, body: 100, speed: 0, vx: 0, vz: 0, x: p.x - p.dz * e.w / 4, z: p.z + p.dx * e.w / 4, ang: Math.atan2(p.dx, p.dz) });
+  traffic.clear(); for (const c of cash) scene.remove(c); cash = []; resetClocks(); drawRoute();
+  buildPlayer(); world.update(P.x, P.z, P.x, P.z);
+  $('menu').style.display = 'none'; S.mode = 'drive'; $('carname').textContent = CARS[profile.car].name;
+  toast(`Free roam: ${e.n}. Go explore!`, 'good');
+}
+
+// ---------------- modal (shops / garage / end) ----------------
+function openModal(html, onBind) { $('modalcard').innerHTML = html; $('modal').style.display = 'flex'; S.mode = 'modal'; onBind && onBind(); $('modalcard').querySelector('button')?.focus(); }
+function closeModal() { $('modal').style.display = 'none'; if (S.mode === 'modal') S.mode = 'drive'; if (S.phase === 'repair' && Math.min(P.engine, P.tires, P.body) > 90) backToTrip(); }
+function shopHTML(sp) {
+  const kind = sp.k, toilet = SPECIAL[kind].toilet;
+  let h = `<h2>${esc(sp.name)}</h2><p>You have <b>$${profile.money}</b>. Urge: <b>${Math.round(S.urge)}%</b></p><div class="shop">`;
+  if (toilet) h += `<div class="item"><div><b>Use the toilet</b><small>Takes 4 seconds. Urge back to 0.</small></div><button data-a="toilet">Go!</button></div>`;
+  for (const k of SHOP[kind]) { const it = ITEMS[k]; h += `<div class="item"><div><b>${esc(it.name)}</b> · $${it.price}<small>${esc(it.desc)}${it.key ? ` (key ${it.key}, you have ${profile.inv[k] || 0})` : ''}</small></div><button data-buy="${k}" ${profile.money < it.price ? 'disabled' : ''}>Buy</button></div>`; }
+  if (kind === 'gas') {
+    const dmg = 300 - P.engine - P.tires - P.body, cost = Math.ceil(dmg / 10);
+    h += `<div class="item"><div><b>Repair everything</b> · $${cost}<small>Engine, tires and body back to 100%</small></div><button data-a="repair" ${profile.money < cost || cost <= 0 ? 'disabled' : ''}>Fix</button></div>`;
+    h += `<div class="item"><div><b>Garage</b><small>Upgrades and new vehicles</small></div><button data-a="garage" class="alt">Open</button></div>`;
+  }
+  return h + `</div><button class="alt" data-a="close">Back to driving</button>`;
+}
+function openShop(sp) {
+  openModal(shopHTML(sp), () => {
+    $('modalcard').onclick = e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.a === 'close') return closeModal();
+      if (b.dataset.a === 'toilet') return useToilet(sp);
+      if (b.dataset.a === 'garage') return openGarage(sp);
+      if (b.dataset.a === 'repair') { const cost = Math.ceil((300 - P.engine - P.tires - P.body) / 10); profile.money -= cost; P.engine = P.tires = P.body = 100; S.smokeT = 0; S.checkT = 0; saveProfile(); sfx('ding'); toast('Good as new!', 'good'); return openShop(sp); }
+      if (b.dataset.buy) {
+        const k = b.dataset.buy, it = ITEMS[k]; if (profile.money < it.price) return; profile.money -= it.price; sfx('ding');
+        if (k === 'sushi') { S.urge += 25; toast('Why would you do that?!', 'bad'); kidSay('brown'); }
+        else if (k === 'coffee') { S.coffeeT = 30; S.urge += 10; toast('Caffeine! +15% speed', 'good'); }
+        else { profile.inv[k] = (profile.inv[k] || 0) + 1; toast(`Got ${it.name}. Press ${it.key} to use.`, 'good'); }
+        saveProfile(); openShop(sp);
+      }
+    };
+  });
+}
+function openGarage(sp) {
+  let h = `<h2>Garage</h2><p>You have <b>$${profile.money}</b></p><div class="shop">`;
+  for (const [k, u] of Object.entries(UPGRADES)) { const lv = profile.upg[k], cost = u.cost[lv]; h += `<div class="item"><div><b>${esc(u.name)}</b> · level ${lv}/3<small>${esc(u.desc)}</small></div>${lv < 3 ? `<button data-up="${k}" ${profile.money < cost ? 'disabled' : ''}>$${cost}</button>` : '<span>MAX</span>'}</div>`; }
+  for (const [k, c] of Object.entries(CARS)) {
+    const own = profile.owned.includes(k);
+    h += `<div class="item"><div><b>${esc(c.name)}</b><small>Top ${Math.round(c.max * MPH)} mph · ${c.armor < 1 ? 'tough' : c.armor > 1 ? 'fragile' : 'normal'} body</small></div>${profile.car === k ? '<span>Driving</span>' : own ? `<button class="alt" data-use="${k}">Switch</button>` : `<button data-car="${k}" ${profile.money < c.price ? 'disabled' : ''}>$${c.price}</button>`}</div>`;
+  }
+  openModal(h + `</div><button class="alt" data-a="back">Back</button>`, () => {
+    $('modalcard').onclick = e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.a === 'back') return openShop(sp);
+      if (b.dataset.up) { const k = b.dataset.up, cost = UPGRADES[k].cost[profile.upg[k]]; profile.money -= cost; profile.upg[k]++; sfx('ding'); }
+      if (b.dataset.car) { const k = b.dataset.car; profile.money -= CARS[k].price; profile.owned.push(k); profile.car = k; buildPlayer(); toast(`New ride: ${CARS[k].name}!`, 'good'); }
+      if (b.dataset.use) { profile.car = b.dataset.use; buildPlayer(); }
+      $('carname').textContent = CARS[profile.car].name; saveProfile(); openGarage(sp);
+    };
+  });
+}
+function useToilet(sp) {
+  sfx('flush');
+  openModal(`<h2>Occupied…</h2><p>${esc(sp.name)} bathroom. The kids are banging on the door.</p><div class="bar"><i style="height:20px"><b id="tbar" style="width:0%"></b></i></div>`);
+  let t = 0; const iv = setInterval(() => {
+    t += 0.1; S.t += 0.1; const el = $('tbar'); if (el) el.style.width = (t / 4 * 100) + '%';
+    if (t >= 4) {
+      clearInterval(iv); S.urge = 0; S.rateMult *= 0.55; closeModal(); toast('Ahhh. Back on the road!', 'good'); kidSay('toilet');
+      if (S.phase === 'brown') backToTrip();
+    }
+  }, 100);
+}
+function endTrip(win) {
+  S.mode = 'end';
+  const r = world.route(world.dest[S.A].node, world.dest[S.B].node), par = (r?.len || 3000) / 15;
+  let h;
+  if (win) {
+    const stars = S.t <= par * 0.8 ? 3 : S.t <= par ? 2 : 1, bonus = 60 * stars;
+    addMoney(bonus);
+    const key = S.A + '-' + S.B, best = profile.best[key]; if (!best || S.t < best) profile.best[key] = S.t; saveProfile();
+    h = `<h2>${S.accident ? 'Made it… eventually' : 'You made it!'}</h2><p>${esc(world.dest[S.B].name)}. ${S.accident ? 'Nobody will ever talk about this.' : 'Clean pants. Happy kids.'}</p>
+      <div class="stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div>
+      <div class="keys"><b>Time</b><span class="big">${fmtT(S.t)}</span><b>Target</b><span>${fmtT(par)} or less for 2 stars, ${fmtT(par * 0.8)} for 3</span><b>Best</b><span>${fmtT(profile.best[key])}</span><b>Cash earned</b><span>$${S.earned} (incl. $${bonus} finish bonus)</span><b>Close calls</b><span>${S.miss}</span></div>`;
+  } else {
+    h = `<h2>Code Brown</h2><p>You didn't make it to a toilet. The kids are fine (they're immune). The minivan… needs a deep clean. <br><b>Upside:</b> if an angry driver wants to fight you now, press <b>L</b> (or 💩) to stink-bomb him until he backs off.</p>`;
+  }
+  openModal(h + `<div style="display:flex;gap:10px;flex-wrap:wrap">${win ? '' : '<button data-a="keep">Keep driving in shame</button>'}<button data-a="again" ${win ? '' : 'class="alt"'}>New trip</button></div>`, () => {
+    $('modalcard').onclick = e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.a === 'keep') { S.accident = true; S.urge = 0; S.rateMult = 0.4; $('modal').style.display = 'none'; S.mode = 'drive'; if (S.phase === 'brown') backToTrip(); }
+      if (b.dataset.a === 'again') { $('modal').style.display = 'none'; refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu'; }
+    };
+  });
+}
+function pause() { openModal(`<h2>Paused</h2><p>Urge is paused too. Lucky.</p><button data-a="r">Resume</button> <button class="alt" data-a="q">Quit trip</button>`, () => { $('modalcard').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.a === 'r') closeModal(); else { $('modal').style.display = 'none'; refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu'; } }; }); }
+
+// ---------------- input ----------------
+addEventListener('keydown', e => {
+  if (['SELECT', 'INPUT'].includes(e.target.tagName)) return;
+  const k = e.key.toLowerCase(); keys[k] = true;
+  if (S.mode === 'drive') {
+    if (k === 'h') { sfx('honk'); const n = traffic.honk(P); if (n) toast('HONK!'); }
+    if (k === 'c') S.cam = (S.cam + 1) % 2;
+    if (k === 'm') S.mapZoom = (S.mapZoom + 1) % 3;
+    if (k === 'g') routeRepair();
+    if (k === 'b') toggleHoldIt();
+    if (k === 'n') { S.mute = !S.mute; toast(S.mute ? 'Sound off' : 'Sound on'); }
+    if (k === 'e' && nearSpecial) { P.speed = 0; P.vx = P.vz = 0; openShop(nearSpecial); }
+    if (k === 'r') resetToRoad(0);
+    if (k === 'p' || k === 'escape') pause();
+    if (['1', '2', '3'].includes(k)) useItem(['mints', 'fiber', 'stopit'][+k - 1]);
+    if ([' ', 'arrowup', 'arrowdown'].includes(k)) e.preventDefault();
+  } else if (S.mode === 'modal' && k === 'escape' && !$('tbar')) closeModal();
+});
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+// if the game loses focus while a key is held (alt-tab, clicking outside the game), the key-up never arrives: let go of everything
+const releaseAll = () => { for (const k in keys) keys[k] = false; };
+addEventListener('blur', releaseAll); document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
+// ---------------- touch controls (phones/tablets) ----------------
+const HOLD = { left: 'arrowleft', right: 'arrowright', gas: 'arrowup', brake: 'arrowdown', fix: 'f', drift: ' ' };
+const TAP = { honk: 'h', repair: 'g', hold: 'b', i1: '1', i2: '2', i3: '3', map: 'm', reset: 'r', pause: 'p' };
+const tapKey = key => { dispatchEvent(new KeyboardEvent('keydown', { key })); dispatchEvent(new KeyboardEvent('keyup', { key })); };
+for (const b of document.querySelectorAll('#touch button')) {
+  const k = b.dataset.k;
+  b.addEventListener('contextmenu', e => e.preventDefault());
+  b.addEventListener('pointerdown', e => {
+    e.preventDefault(); initAudio(); b.classList.add('on');
+    try { b.setPointerCapture(e.pointerId); } catch (_) { }
+    if (HOLD[k]) keys[HOLD[k]] = true; else if (TAP[k]) { tapKey(TAP[k]); if (navigator.vibrate) navigator.vibrate(15); }
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, () => { b.classList.remove('on'); if (HOLD[k]) keys[HOLD[k]] = false; });
+}
+// show the touch controls only while driving
+setInterval(() => { $('touch').style.display = TOUCH && S.mode === 'drive' ? 'flex' : 'none'; }, 200);
+function goFullscreen() {
+  if (!TOUCH) return;
+  const el = document.documentElement, rq = el.requestFullscreen || el.webkitRequestFullscreen;
+  try { const p = rq && rq.call(el, { navigationUI: 'hide' }); if (p && p.then) p.then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => { })).catch(() => { }); } catch (_) { }
+}
+$('prompt').onclick = () => { if (nearSpecial && S.mode === 'drive') { P.speed = 0; openShop(nearSpecial); } };
+function useItem(k) {
+  if (!profile.inv[k]) { toast(`No ${ITEMS[k].name}. Buy some at CSV!`, 'warn'); return; }
+  profile.inv[k]--; saveProfile(); sfx('ding');
+  if (k === 'mints') { S.urge = Math.max(0, S.urge - 15); toast('Clench Mints: urge -15', 'good'); }
+  if (k === 'fiber') { S.fiberT = 60; toast('Fiber Freeze: half urge for 60 s', 'good'); }
+  if (k === 'stopit') { S.stopT = 45; toast('Stop-It Max: urge frozen 45 s', 'good'); }
+}
+function resetToRoad(fine) {
+  const q = world.roadQuery(P.x, P.z, 400); if (!q) return;
+  P.x = q.px; P.z = q.pz; P.speed = 0; P.vx = P.vz = 0; P.teleport = true;
+  const [x1, z1] = q.e.p[q.si - 1], [x2, z2] = q.e.p[q.si]; P.ang = Math.atan2(x2 - x1, z2 - z1);
+  if (fine) { profile.money = Math.max(0, profile.money - fine); saveProfile(); }
+}
+
+// ---------------- main update ----------------
+let nearSpecial = null, lastStream = 0, lastMini = 0, lastRouteCheck = 0;
+// S.t restarts at 0 each new game, so timers keyed to it must restart too (otherwise nothing streams in until the clock passes the last game's time)
+function resetClocks() { lastStream = -1; lastRouteCheck = 0; }
+function update(dt) {
+  S.t += dt; const st = carStat();
+  // --- input
+  const thr = keys['w'] || keys['arrowup'] ? 1 : 0, brk = keys['s'] || keys['arrowdown'] ? 1 : 0;
+  const steerIn = (keys['a'] || keys['arrowleft'] ? 1 : 0) - (keys['d'] || keys['arrowright'] ? 1 : 0), hand = keys[' '];
+  // steering reaches full lock in ~0.06 s and snaps back to center even faster: instant but not twitchy
+  S.steer += clamp(steerIn - S.steer, -dt * (steerIn ? 16 : 22), dt * (steerIn ? 16 : 22)); const steer = S.steer;
+  // --- road / surface
+  const q = world.roadQuery(P.x, P.z, 30);
+  P.offroad = !q || q.d > q.e.w / 2 + 1.2 || q.e.c === 'track';
+  const water = world.inWater(P.x, P.z);
+  let eff = st.max * (0.45 + 0.55 * P.engine / 100) * (0.72 + 0.28 * Math.min(1, P.tires / 40)) * (S.checkT > 0 ? 0.7 : 1) * (S.coffeeT > 0 ? 1.15 : 1);
+  if (P.offroad) eff *= 0.55 + 0.05 * profile.upg.tires;
+  if (water) eff *= 0.15;
+  P.maxSpeed = eff;
+  // --- engine force (punchy launch, strong brakes, quick reverse)
+  const v0 = P.speed;
+  if (thr) P.speed += (P.speed < 0 ? 30 : st.accel * 0.95 * (1 - 0.85 * P.speed / eff)) * dt;
+  if (brk) P.speed -= (P.speed > 0.5 ? 9.5 : 6) * dt;
+  if (!thr && !brk) P.speed -= P.speed * 0.35 * dt + Math.sign(P.speed) * 0.8 * dt;
+  if (P.speed > eff) P.speed -= (P.speed - eff) * 2.5 * dt;
+  P.speed = clamp(P.speed, -12, 60);
+  if (hand) P.speed *= 1 - 0.8 * dt;
+  // --- steering: sharp at low speed, stable at high speed
+  const spd = Math.abs(P.speed);
+  let yaw = steer * st.turn * 2.6 * clamp(spd / 2.5, 0, 1) / (1 + spd / 34);
+  if (P.tires < 20) yaw += 0.12 * clamp(spd / 10, 0, 1);
+  if (hand) yaw *= 1.7;
+  if (PHYS) {
+    // Rapier: real body + suspension; arcade layer sets forward speed + yaw rate while the wheels grip
+    if (P.teleport) { P.teleport = false; PHYS.teleport(P.x, world.h(P.x, P.z) + 0.6, P.z, P.ang, P.speed); }
+    PHYS.updateGround(P.x, P.z); PHYS.updateBuildings(P.x, P.z);
+    PHYS.syncTraffic(traffic, P.x, P.z); PHYS.syncCones(traffic, P.x, P.z);
+    const grip = hand ? 2.2 : P.offroad ? st.grip * 0.8 : st.grip;
+    // dv = this frame's engine/brake/drag change; physics adds it on top of its own speed even when a frame runs no physics step (high-fps screens).
+    // hold = car stopped with no pedal: brakes hold it so it doesn't creep down hills by itself
+    PHYS.step(dt, { dv: P.speed - v0, hold: !thr && !brk && Math.abs(v0) < 1.0, yaw: yaw * Math.sign(P.speed || 1), grip });
+    PHYS.readCar(P); P.len = CARS[profile.car].len;
+    // crashes reported by the physics engine
+    let bImp = 0, nHit = null, nImp = 0;
+    for (const h of PHYS.hits) {
+      if (h.type === 'bld' || h.type === 'ground') bImp = Math.max(bImp, h.impact * (h.type === 'ground' ? 0.5 : 1));
+      else if (h.type === 'npc' && h.impact > nImp) { nImp = h.impact; nHit = h.ref; }
+      else if (h.type === 'cone' && h.ref && !h.ref.hit) { h.ref.hit = true; coneHit(); }
+    }
+    S.hitCool = (S.hitCool || 0) - dt;
+    if (bImp > 3 && S.hitCool <= 0) { S.hitCool = 0.6; crash(bImp, 'You hit a building!'); }
+    if (nHit && nImp > 2.5 && S.hitCool <= 0) {
+      S.hitCool = 0.6; const c = nHit;
+      crash(nImp * (c.state === 'rage' ? 1.4 : 1), c.state === 'rage' ? `The ${c.name} rammed you!` : `You hit the ${c.name}!`);
+      if (nImp > 9 && !c.wreck) { PHYS.wreck(c, P.vx * 0.5, P.vz * 0.5, nImp); toast(`WRECKED the ${c.name}!`, 'bad'); }
+      else { c.speed *= 0.3; if (c.state === 'drive') traffic.addAnger(c, 80, 'crashed into'); }
+    }
+    // flipped over? after a moment, the family rocks it back onto its wheels
+    if (P.up < 0.35 && Math.abs(P.speed) < 4) { S.flipT = (S.flipT || 0) + dt; if (S.flipT > 2.2) { S.flipT = 0; P.teleport = true; P.speed = 0; toast('Flipped! Everyone pushed it back over.', 'warn'); kidSay('crash'); } } else S.flipT = 0;
+  } else {
+  P.ang += yaw * dt * Math.sign(P.speed || 1);
+  P.fx = Math.sin(P.ang); P.fz = Math.cos(P.ang);
+  const grip = hand ? 2.2 : P.offroad ? st.grip * 0.8 : st.grip;
+  const k = 1 - Math.exp(-grip * dt);
+  P.vx += (P.fx * P.speed - P.vx) * k; P.vz += (P.fz * P.speed - P.vz) * k;
+  let nx = P.x + P.vx * dt, nz = P.z + P.vz * dt;
+  // --- buildings: front and back circles (the car is long and thin, not a big ball)
+  const half = (CARS[profile.car].len / 2) - 1.1;
+  let hitAny = null;
+  for (const sgn of [1, -1]) {
+    const cx = nx + P.fx * half * sgn, cz = nz + P.fz * half * sgn, hit = world.collideBuildings(cx, cz, 1.1);
+    if (hit) { nx += hit.x - cx; nz += hit.z - cz; hitAny = hitAny || hit; }
+  }
+  if (hitAny) {
+    const l = Math.hypot(hitAny.nx, hitAny.nz) || 1, impact = Math.abs((P.vx * hitAny.nx + P.vz * hitAny.nz) / l);
+    if (impact > 3) { crash(impact, 'You hit a building!'); }
+    P.speed *= 0.4; P.vx *= 0.35; P.vz *= 0.35;
+  }
+  P.x = nx; P.z = nz; P.len = CARS[profile.car].len;
+  // hills: gravity along the slope slows you uphill and speeds you downhill
+  const hf = world.h(P.x + P.fx * 2, P.z + P.fz * 2), hb = world.h(P.x - P.fx * 2, P.z - P.fz * 2); P.slope = (hf - hb) / 4;
+  if (spd > 0.5 || thr) P.speed -= 9.8 * P.slope * 0.75 * dt;
+  // --- traffic collisions: 3 circles per car along its body
+  for (const c of traffic.cars) {
+    if (Math.abs(P.x - c.x) > 8 || Math.abs(P.z - c.z) > 8) continue;
+    const A = carCircles(P.x, P.z, P.fx, P.fz, P.len), B = carCircles(c.x, c.z, c.hx, c.hz);
+    let bd = Infinity, ba = null, bb = null; for (const a of A) for (const b of B) { const d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (d < bd) { bd = d; ba = a; bb = b; } }
+    if (bd >= 2.16) continue;
+    const ux = (ba[0] - bb[0]) / (bd || 1), uz = (ba[1] - bb[1]) / (bd || 1), push = 2.16 - bd;
+    P.x += ux * push * 0.7; P.z += uz * push * 0.7; c.x -= ux * push * 0.3; c.z -= uz * push * 0.3;
+    const rel = Math.abs((P.vx - c.hx * c.speed) * ux + (P.vz - c.hz * c.speed) * uz);
+    if (rel > 2.5) {
+      crash(rel * (c.state === 'rage' ? 1.4 : 1), c.state === 'rage' ? `The ${c.name} rammed you!` : `You hit the ${c.name}!`);
+      P.vx += ux * rel * 0.5; P.vz += uz * rel * 0.5; P.speed *= 0.5; c.speed *= 0.3;
+      if (c.state === 'drive') traffic.addAnger(c, 80, 'crashed into');
+    }
+  }
+  }
+  // --- water
+  if (water) {
+    S.waterT += dt; if (S.waterT < dt * 1.5) { toast(`You drove into ${water.n || 'the water'}!`, 'bad'); kidSay('water'); }
+    if (S.waterT > 2.5) { resetToRoad(20); S.waterT = 0; toast('Towed out of the water. -$20', 'warn'); }
+  } else S.waterT = 0;
+  // --- damage states
+  if (P.body <= 0) { resetToRoad(40); P.body = 45; P.engine = Math.max(P.engine, 45); S.t += 20; toast('TOTALED! Tow truck: -$40 and +20 s', 'bad'); }
+  // --- wear & breakdowns: semi-realistic, caused by how you drive (no random tire failures)
+  const dist = spd * dt;
+  P.tires = Math.max(0, P.tires - dist * (P.offroad ? (spd > 12 ? 0.004 : 0.0015) : 0.00012) / (1 + 0.3 * profile.upg.tires));
+  P.engine = Math.max(5, P.engine - dist * 0.00008 * (spd > st.max * 0.9 ? 6 : 1)); // redlining wears the engine
+  if (P.tires < 20 && !S.flatWarned) { S.flatWarned = true; toast(TOUCH ? 'Tires are shredded! Stop and hold 🩹, or get to a repair shop' : 'Tires are shredded! Hold F to patch, or get to a repair shop', 'bad'); }
+  if (P.tires > 30) S.flatWarned = false;
+  S.breakT -= dt;
+  if (S.breakT <= 0 && spd > 8) {
+    S.breakT = 90 + Math.random() * 60;
+    if (P.engine < 45 && Math.random() < 0.6) { P.engine = Math.max(10, P.engine - 10); S.smokeT = 10; toast('Engine overheating! It needs a mechanic.', 'bad'); }
+    else if (P.engine < 65 && Math.random() < 0.5) { S.checkT = 20; toast('Check-engine light! Top speed limited for 20 s', 'warn'); }
+  }
+  const worst = Math.min(P.engine, P.tires, P.body);
+  if (keys['f'] && spd < 1 && worst < 70) { S.flatHold += dt; if (S.flatHold > 3) { P.engine = Math.max(P.engine, 70); P.tires = Math.max(P.tires, 70); P.body = Math.max(P.body, 70); S.smokeT = 0; S.flatHold = 0; toast('Duct tape fixed it! (70%) Full repairs at gas stations.', 'good'); sfx('ding'); } } else S.flatHold = 0;
+  if (worst < 40 && !S.lowWarned) { S.lowWarned = true; bigAlert('Car is hurting!', TOUCH ? 'Stop and HOLD 🩹 to duct-tape it (free), or tap 🔧 for the nearest repair shop.' : 'Stop and HOLD F to duct-tape it (free), or press G for the nearest repair shop.', true); }
+  if (worst > 60) S.lowWarned = false;
+  $('fixhint').textContent = worst < 70 ? (S.flatHold > 0 ? `Taping… ${Math.ceil(3 - S.flatHold)}` : (TOUCH ? 'Stop + hold 🩹 · 🔧 repair shop' : 'Stop + hold F: duct tape · G: repair shop')) : '';
+  S.smokeT -= dt; S.checkT -= dt; S.coffeeT -= dt; S.fiberT -= dt; S.stopT -= dt; S.comboT -= dt;
+  // --- urge (poop meter)
+  let rate = S.urgeRate * S.rateMult * st.seat * (S.fiberT > 0 ? 0.5 : 1);
+  if (P.offroad && spd > 4) rate += 0.5;
+  if (S.stopT > 0) rate = 0;
+  S.urge = clamp(S.urge + rate * dt, 0, 100);
+  if (S.urge >= 40 && !S.warned40) { S.warned40 = true; bigAlert('Uh oh…', 'That burrito is waking up. Watch the Urge meter (top right).', true); sfx('rumble'); }
+  if (S.urge >= 60 && (S.phase === 'trip' || S.phase === 'repair')) codeBrown();
+  if (S.phase === 'brown') { S.growlT = (S.growlT || 0) - dt; if (S.growlT <= 0) { S.growlT = 9; sfx('rumble'); } }
+  if (S.urge >= 100 && !S.accident) { if (S.free) { S.accident = true; S.urge = 0; bigAlert('Oops.', 'Code Brown happened. The kids will never forget this.'); backToTrip(); } else { endTrip(false); return; } }
+  // --- specials (toilets, CSV, gas)
+  nearSpecial = null;
+  for (const m of markers) {
+    const d = Math.hypot(m.sp.sx - P.x, m.sp.sz - P.z);
+    m.ring.visible = d < 700; if (m.ring.visible) { const gy = world.h(m.sp.sx, m.sp.sz); m.ring.position.y = gy + 0.6; m.beam.position.y = gy; } m.beam.visible = d > 80 && d < 900 && (S.phase === 'brown' ? SPECIAL[m.sp.k].toilet : m.sp.k === 'csv');
+    if (d < 9 && spd < 4) nearSpecial = m.sp;
+    m.ring.rotation.y += dt;
+  }
+  $('prompt').style.display = nearSpecial ? 'block' : 'none';
+  if (nearSpecial) $('prompt').textContent = `${TOUCH ? 'TAP HERE' : 'Press E'}: ${SPECIAL[nearSpecial.k].toilet ? 'toilet & shop' : 'drive-thru'} at ${nearSpecial.name}`;
+  // --- goal reached?
+  if (!S.free) {
+    const gd = Math.hypot(S.goal.x - P.x, S.goal.z - P.z);
+    if (S.phase === 'trip' && gd < 22) { endTrip(true); return; }
+    if (S.phase === 'brown' && Math.hypot(world.dest[S.B].x - P.x, world.dest[S.B].z - P.z) < 22) { endTrip(true); return; }
+  }
+  // --- reroute when off the GPS line
+  if (S.t - lastRouteCheck > 1) {
+    lastRouteCheck = S.t;
+    let bd = Infinity; for (const p of S.route?.pts || []) bd = Math.min(bd, (p[0] - P.x) ** 2 + (p[1] - P.z) ** 2);
+    if (S.goal && bd > 45 * 45 && spd > 3) { routeToGoal(); lastRouteCheck = S.t + 2; toast('Recalculating…'); }
+  }
+  // --- streaming: around the car and 5 s ahead of where it's going
+  if (S.t - lastStream > 0.4) { lastStream = S.t; world.update(P.x, P.z, P.x + P.vx * 5, P.z + P.vz * 5, TOUCH ? 520 : 650, TOUCH ? 800 : 950); }
+  traffic.update(dt, P, S.route);
+  updateCash(dt);
+  // kids chatter
+  kidTimer -= dt; if (kidTimer <= 0) $('kidsay').style.display = 'none';
+  S.kidT -= dt; if (S.kidT <= 0) { S.kidT = 14 + Math.random() * 12; kidSay(S.phase === 'brown' ? 'brown' : 'idle'); }
+  engineSound(spd, thr);
+}
+function crash(impact, msg) {
+  const st = carStat(), dmg = impact * 0.55 * st.armor;
+  P.body = Math.max(0, P.body - dmg); P.engine = Math.max(5, P.engine - dmg * 0.2); if (impact > 8) P.tires = Math.max(0, P.tires - (impact - 8) * 1.2); // hard hits bend rims and cut tires
+  if (impact > 6) { S.urge += Math.min(8, impact * 0.35); toast(`${msg} Jolt! Urge +${Math.round(Math.min(8, impact * 0.35))}`, 'bad'); kidSay('crash'); }
+  sfx('crash'); shake = Math.min(1, impact / 15);
+}
+
+// ---------------- render ----------------
+let shake = 0; const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
+function render(dt) {
+  if (P.mesh) {
+    if (!PHYS) P.y = world.h(P.x, P.z, P.y);
+    if (PHYS && P.quat) { P.mesh.position.set(P.x, P.bodyY, P.z); P.mesh.quaternion.set(P.quat.x, P.quat.y, P.quat.z, P.quat.w); } else {
+    P.mesh.position.set(P.x, P.y + 0.25, P.z); P.mesh.rotation.order = 'YXZ'; P.mesh.rotation.y = P.ang;
+    const lx = Math.cos(P.ang), lz = -Math.sin(P.ang); // car's local +x side
+    P.mesh.rotation.x = -Math.atan(P.slope || 0);
+    P.mesh.rotation.z = Math.atan((world.h(P.x + lx, P.z + lz) - world.h(P.x - lx, P.z - lz)) / 2) + (P.offroad ? Math.sin(S.t * 30) * 0.02 : 0);
+    }
+    // arrow points at route ~25 m ahead
+    const pt = S.route && pointAhead(S.route, P, 25); P.arrow.visible = !!pt;
+    if (pt) { const ax = P.x + (pt[0] - P.x) * 0.55, az = P.z + (pt[1] - P.z) * 0.55; P.arrow.position.set(ax, world.h(ax, az) + 0.7, az); P.arrow.rotation.y = Math.atan2(pt[0] - P.x, pt[1] - P.z); P.arrow.children[0].material.color.setHex(S.phase === 'brown' ? 0xffb020 : 0x35e0ff); }
+    if (S.smokeT > 0 && Math.random() < 0.5) puff();
+  }
+  if (S.route && drawRoute.ver !== world.demVer) drawRoute();
+  destBeam.visible = !!S.goal && Math.hypot(S.goal.x - P.x, S.goal.z - P.z) > 80;
+  if (S.goal) { destBeam.position.set(S.goal.x, world.h(S.goal.x, S.goal.z), S.goal.z); destBeam.material.color.setHex(S.phase === 'brown' ? 0xffb020 : 0x39d07a); }
+  for (const s of [...smoke]) { s.t += dt; s.mesh.position.y += dt * 2; s.mesh.scale.setScalar(1 + s.t * 2); s.mesh.material.opacity = 0.3 * (1 - s.t / 1.5); if (s.t > 1.5) { scene.remove(s.mesh); smoke.splice(smoke.indexOf(s), 1); } }
+  // camera
+  const spd = Math.abs(P.speed);
+  const py = P.y || 0;
+  if (S.cam === 0) { camPos.set(P.x - P.fx * (7 + spd * 0.045), 0, P.z - P.fz * (7 + spd * 0.045)); camPos.y = Math.max(py + 3.4 + spd * 0.02, world.h(camPos.x, camPos.z) + 2); }
+  else camPos.set(P.x - P.fx * 4, py + 70, P.z - P.fz * 4);
+  const k = 1 - Math.exp(-14 * dt); camera.position.lerp(camPos, S.mode === 'menu' ? 1 : k);
+  camLook.set(P.x + P.fx * 14, world.h(P.x + P.fx * 14, P.z + P.fz * 14) + 1.2, P.z + P.fz * 14);
+  if (shake > 0) { camera.position.x += (Math.random() - .5) * shake; camera.position.y += (Math.random() - .5) * shake; shake = Math.max(0, shake - dt * 2); }
+  if (S.urge > 90 && S.mode === 'drive') { camera.position.x += (Math.random() - .5) * 0.15; }
+  camera.lookAt(camLook);
+  camera.fov = 60 + spd * 0.3; camera.updateProjectionMatrix();
+  sky.position.copy(camera.position);
+  // sun + its shadow box follow the car (snapped to 4 m so shadows don't shimmer)
+  const sx = Math.round(P.x / 4) * 4, sz = Math.round(P.z / 4) * 4, sy = py;
+  sun.target.position.set(sx, sy, sz); sun.position.set(sx + SUN_DIR.x * 400, sy + SUN_DIR.y * 400, sz + SUN_DIR.z * 400);
+  renderer.render(scene, camera);
+}
+const smoke = []; const smokeMat = new THREE.MeshBasicMaterial({ color: 0x555555, transparent: true, opacity: 0.5, depthWrite: false }); const smokeGeo = new THREE.SphereGeometry(0.6, 6, 5);
+function puff() { const m = new THREE.Mesh(smokeGeo, smokeMat.clone()); m.position.set(P.x + P.fx * 2.2, P.y + 1.4, P.z + P.fz * 2.2); scene.add(m); smoke.push({ mesh: m, t: 0 }); }
+
+function hud() {
+  $('time').textContent = fmtT(S.t); $('money').textContent = '$' + profile.money;
+  $('spd').firstChild.nodeValue = Math.round(Math.abs(P.speed) * MPH);
+  for (const [id, v] of [['hEngine', P.engine], ['hTires', P.tires], ['hBody', P.body]]) { const el = $(id); el.style.width = v + '%'; el.style.background = v > 60 ? '#39d07a' : v > 30 ? '#ffb020' : '#ff3b2f'; }
+  $('urge').classList.toggle('brown', S.phase === 'brown'); $('urge').style.display = S.urgeOn ? '' : 'none';
+  $('urgefill').style.width = S.urge + '%'; $('urgepct').textContent = Math.round(S.urge) + '%';
+  const fx = []; if (S.stopT > 0) fx.push(`Stop-It ${Math.ceil(S.stopT)}s`); if (S.fiberT > 0) fx.push(`Fiber ${Math.ceil(S.fiberT)}s`); if (S.coffeeT > 0) fx.push(`Coffee ${Math.ceil(S.coffeeT)}s`); if (P.offroad) fx.push('Bumpy! Off-road');
+  $('urgefx').textContent = fx.join(' · ');
+  if (TOUCH) { $('tc1').textContent = profile.inv.mints || 0; $('tc2').textContent = profile.inv.fiber || 0; $('tc3').textContent = profile.inv.stopit || 0; }
+  $('inv').textContent = `1 Mints ×${profile.inv.mints || 0}  2 Fiber ×${profile.inv.fiber || 0}  3 Stop-It ×${profile.inv.stopit || 0}`;
+  const brown = S.phase === 'brown'; $('goal').classList.toggle('brown', brown);
+  $('goallbl').textContent = brown ? 'CODE BROWN: nearest toilet' : S.phase === 'repair' ? 'Repair shop' : S.free ? 'Free roam' : 'Drive to (B)';
+  $('goalname').textContent = S.goal?.name || (S.free ? 'Explore East Hampton' : '');
+  const remain = S.route ? routeRemaining() : 0; $('goaldist').textContent = S.route ? fmtD(remain) : (S.free ? 'M = big map' : '');
+  $('turn').textContent = nextTurn();
+  const q = world.roadQuery(P.x, P.z, 30);
+  $('street').textContent = q && q.d < q.e.w / 2 + 3 ? [q.e.n || 'Unnamed road', q.e.r].filter(Boolean).join(' · ') + (q.e.s ? ` · limit ${q.e.s} mph` : '') : 'Off-road!';
+  $('vignette').style.boxShadow = S.urge > 75 ? `inset 0 0 ${60 + 80 * Math.sin(S.t * 6) ** 2}px ${20 + (S.urge - 75)}px rgba(110,60,15,.75)` : 'none';
+}
+function routeRemaining() {
+  const pts = S.route.pts; let bi = 0, bd = Infinity;
+  for (let i = 0; i < pts.length; i++) { const d = (pts[i][0] - P.x) ** 2 + (pts[i][1] - P.z) ** 2; if (d < bd) { bd = d; bi = i; } }
+  let r = Math.sqrt(bd); for (let i = bi + 1; i < pts.length; i++) r += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return r;
+}
+
+// ---------------- minimap (heading-up, shows streamed map chunks) ----------------
+const mm = $('minimap').getContext('2d');
+function minimap() {
+  const W = 460, sc = [0.32, 0.12, 0.05][S.mapZoom], R = W / 2 / sc; // meters radius ~720
+  mm.setTransform(1, 0, 0, 1, 0, 0); mm.fillStyle = '#2d4a2a'; mm.fillRect(0, 0, W, W);
+  const c = Math.cos(P.ang), s = Math.sin(P.ang);
+  // world (dx,dz) -> screen: right = (-fz,fx) maps to +x, forward (fx,fz) maps to -y
+  const tf = (x, z) => { const dx = x - P.x, dz = z - P.z; return [W / 2 + (dx * -c + dz * s) * sc, W / 2 + 70 - (dx * s + dz * c) * sc]; };
+  // tiles
+  const T = world.tileSize;
+  for (const t of world.tiles.values()) { const pts = [[t.x * T, t.z * T], [(t.x + 1) * T, t.z * T], [(t.x + 1) * T, (t.z + 1) * T], [t.x * T, (t.z + 1) * T]].map(p => tf(...p)); mm.fillStyle = 'rgba(70,140,255,.10)'; mm.strokeStyle = 'rgba(120,180,255,.35)'; mm.lineWidth = 1; mm.beginPath(); pts.forEach((p, i) => i ? mm.lineTo(...p) : mm.moveTo(...p)); mm.closePath(); mm.fill(); mm.stroke(); }
+  // water
+  mm.fillStyle = '#3f7fb5';
+  for (const w of world.water) { if (w.bb[2] < P.x - R || w.bb[0] > P.x + R || w.bb[3] < P.z - R || w.bb[1] > P.z + R) continue; mm.beginPath(); w.p.forEach((p, i) => i ? mm.lineTo(...tf(...p)) : mm.moveTo(...tf(...p))); mm.fill(); }
+  // roads
+  mm.lineCap = 'round';
+  for (const ei of world.edgesNear(P.x, P.z, R)) {
+    const e = world.edges[ei]; mm.strokeStyle = ['trunk', 'secondary', 'primary'].includes(e.c) ? '#f2d16b' : e.c === 'service' ? '#8a8f96' : '#e6e6e6';
+    mm.lineWidth = Math.max(1.5, e.w * sc * 0.6); mm.beginPath(); e.p.forEach((p, i) => i ? mm.lineTo(...tf(...p)) : mm.moveTo(...tf(...p))); mm.stroke();
+  }
+  // route
+  if (S.route) { mm.strokeStyle = S.phase === 'brown' ? '#ffb020' : '#35e0ff'; mm.lineWidth = 5; mm.beginPath(); S.route.pts.forEach((p, i) => i ? mm.lineTo(...tf(...p)) : mm.moveTo(...tf(...p))); mm.stroke(); }
+  // specials
+  for (const m of markers) { const [x, y] = tf(m.sp.sx, m.sp.sz); if (x < -10 || y < -10 || x > W + 10 || y > W + 10) continue; mm.fillStyle = '#' + SPECIAL[m.sp.k].color.toString(16).padStart(6, '0'); mm.beginPath(); mm.arc(x, y, 7, 0, 7); mm.fill(); mm.fillStyle = '#fff'; mm.font = '900 10px Nunito'; mm.textAlign = 'center'; mm.fillText(m.sp.k === 'csv' ? 'C' : m.sp.k === 'gas' ? 'FIX' : 'WC', x, y + 3.5); }
+  // cars
+  for (const k of traffic.cars) { const [x, y] = tf(k.x, k.z); mm.fillStyle = k.state === 'rage' ? '#ff2020' : '#cfd6dd'; mm.fillRect(x - 3, y - 3, 6, 6); }
+  // goal
+  if (S.goal) { let [x, y] = tf(S.goal.x, S.goal.z); const dx = x - W / 2, dy = y - W / 2, m = Math.max(Math.abs(dx), Math.abs(dy)) / (W / 2 - 14); if (m > 1) { x = W / 2 + dx / m; y = W / 2 + dy / m; } mm.fillStyle = S.phase === 'brown' ? '#ffb020' : '#39d07a'; mm.beginPath(); mm.arc(x, y, 11, 0, 7); mm.fill(); mm.fillStyle = '#000'; mm.font = '900 14px Nunito'; mm.textAlign = 'center'; mm.fillText(S.phase === 'brown' ? 'WC' : 'B', x, y + 5); }
+  // player
+  mm.fillStyle = '#35e0ff'; mm.beginPath(); mm.moveTo(W / 2, W / 2 + 70 - 12); mm.lineTo(W / 2 - 8, W / 2 + 70 + 9); mm.lineTo(W / 2 + 8, W / 2 + 70 + 9); mm.fill();
+  $('minicap').textContent = `Map chunks in memory: ${world.stats.loaded} (blue squares) · ${world.stats.buildings} buildings · ${world.stats.loadsTotal} loaded / ${world.stats.unloadsTotal} dropped so far`;
+}
+
+// ---------------- auto quality: if a slow machine stays under ~28 fps, drop sharpness, then shadows ----------------
+const AQ = { t: 0, sum: 0, n: 0, lvl: 0 };
+function autoQuality(raw) {
+  if (raw > 0.5 || AQ.lvl >= 2) return; AQ.sum += raw; AQ.n++; AQ.t += raw; if (AQ.t < 4) return;
+  const avg = AQ.sum / AQ.n; AQ.t = AQ.sum = AQ.n = 0; if (avg < 0.036) return;
+  AQ.lvl++;
+  if (AQ.lvl === 1 && renderer.getPixelRatio() > 1) { renderer.setPixelRatio(1); resize(); }
+  else if (renderer.shadowMap.enabled) { AQ.lvl = 2; renderer.shadowMap.enabled = false; sun.castShadow = false; scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => m.needsUpdate = true); }); }
+  else AQ.lvl = 2;
+}
+
+// ---------------- loop ----------------
+let last = performance.now();
+function frame(now) {
+  const raw = (now - last) / 1000, dt = Math.min(0.1, raw); last = now;
+  if (S.mode === 'drive') { update(dt); autoQuality(raw); }
+  if (S.mode === 'fight') { encounter.update(dt); S.urge = clamp(S.urge + (S.urgeOn ? 0.15 : 0) * dt, 0, 99); }
+  if (S.mode === 'menu') { P.ang += dt * 0.1; P.fx = Math.sin(P.ang); P.fz = Math.cos(P.ang); if (now - lastMini > 400) world.update(P.x, P.z, P.x, P.z); }
+  if (S.mode !== 'loading') {
+    render(dt);
+    if (now - lastMini > 100) { lastMini = now; hud(); minimap(); }
+  }
+  requestAnimationFrame(frame);
+}
+
+// ?from=<address>&to=<address> builds the map for those two places in the browser (see live.js)
+const QS = new URLSearchParams(location.search), LIVE = QS.get('from') && QS.get('to') ? { from: QS.get('from'), to: QS.get('to') } : null;
+(async () => {
+  try {
+    if (LIVE) {
+      $('loading').firstElementChild.textContent = 'Building your map: ' + LIVE.from + ' → ' + LIVE.to;
+      const { buildLive } = await import('./live.js');
+      const src = await buildLive(LIVE.from, LIVE.to, t => $('loadbytes').textContent = t);
+      await world.load(null, src);
+    } else await world.load(b => $('loadbytes').textContent = `${Math.round(b / 1024)} KB of road map`);
+  } catch (e) {
+    $('loadbytes').innerHTML = esc('Could not load the map: ' + e.message) + (LIVE ? '<br><br>Play-anywhere needs the Road Trip website (it downloads live map data). <a href="?" style="color:#ffd54a">Back to East Hampton</a>' : ''); console.error(e); return;
+  }
+  $('loadbytes').textContent = 'Loading 3D car models…';
+  await loadCarModels(CAR_MODELS);
+  $('loadbytes').textContent = 'Loading physics engine…';
+  if (await loadRapier()) PHYS = new Physics(world);
+  buildMarkers();
+  window.__rr = { S, P, world, traffic, profile: () => profile, get phys() { return PHYS; } };
+  const A = world.dest[0]; P.x = A.x; P.z = A.z; S.goal = { name: '', x: A.x, z: A.z };
+  buildPlayer(); world.update(P.x, P.z, P.x, P.z);
+  $('loading').style.display = 'none';
+  setupMenu();
+  requestAnimationFrame(frame);
+})();

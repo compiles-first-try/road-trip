@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes"><meta name="theme-color" content="#141a22">
+<title>Road Trip: East Hampton</title>
+<meta name="claude:search" content="Road Trip is a playable 3D driving game demo set on the real roads and buildings of East Hampton, Connecticut. You drive the family minivan from a start point to a destination, dodge traffic, escape road-rage drivers, and race to find a toilet before the urge meter fills. It has real lidar hills, sun shadows, a sky that fades into distant hills, a minimap and a GPS route line.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bungee&family=Nunito:wght@600;800;900&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--brown:#7a4a22;--poop:#8b5a2b;--hot:#ff3b2f;--ok:#39d07a;--warn:#ffb020;--ink:#fff;--panel:rgba(14,18,24,.78)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:#9cc6e4;color:var(--ink);font:16px/1.4 Nunito,system-ui,sans-serif}
+canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+.hud{position:fixed;pointer-events:none;z-index:2}
+.panel{background:var(--panel);border-radius:14px;padding:10px 14px;backdrop-filter:blur(4px)}
+#goal{top:12px;left:50%;transform:translateX(-50%);text-align:center;min-width:300px;max-width:92vw}
+#goal .lbl{font-size:13px;opacity:.8}
+#goal .name{font:900 22px/1.15 Nunito}
+#goal .dist{font:900 30px/1 Nunito;color:#7fe3ff}
+#goal.brown{background:rgba(95,50,15,.92);animation:pulse 0.8s infinite alternate}
+#goal .turn{margin-top:6px;font:800 17px Nunito;color:#ffe08a}
+@keyframes pulse{to{box-shadow:0 0 0 6px rgba(255,170,60,.45)}}
+#urge{top:12px;right:12px;width:250px}
+#urge .row{display:flex;justify-content:space-between;align-items:center;font:900 15px Nunito}
+#urgebar{height:26px;border-radius:13px;background:#2a2a2a;overflow:hidden;margin:6px 0 4px;border:2px solid #000}
+#urgefill{height:100%;width:20%;background:linear-gradient(90deg,#39d07a,#ffb020 55%,#8b5a2b 75%,#5a3010);transition:width .2s}
+#urge .fx{font-size:13px;color:#ffe08a;min-height:18px}
+#stats{top:12px;left:12px;font:900 18px Nunito}
+#stats div{margin-bottom:2px}
+#money{color:#7dff9b}
+#speedo{bottom:14px;right:14px;text-align:right;width:220px}
+#spd{font:400 56px/1 Bungee}
+#spd small{font:800 16px Nunito}
+.bar{display:flex;align-items:center;gap:8px;font:800 13px Nunito;margin-top:4px}
+.bar span{width:52px;text-align:left}
+.bar i{flex:1;height:10px;border-radius:5px;background:#333;overflow:hidden;display:block}
+.bar b{display:block;height:100%;background:var(--ok)}
+#mini{bottom:14px;left:14px;padding:6px}
+#mini canvas{display:block;border-radius:10px;width:230px;height:230px}
+#mini .cap{font:800 12px Nunito;opacity:.85;margin-top:4px;max-width:230px}
+#street{bottom:16px;left:50%;transform:translateX(-50%);font:900 18px Nunito;white-space:nowrap}
+#kids{top:120px;left:12px;width:200px;font:800 14px Nunito}
+#kids .say{margin-top:6px;background:#fff;color:#111;border-radius:12px;padding:6px 10px;display:none;font:800 15px Nunito}
+#kids .shield{color:#7fe3ff}
+#toasts{top:120px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;width:min(560px,90vw)}
+.toast{font:900 18px Nunito;padding:8px 16px;border-radius:12px;background:var(--panel);animation:pop .25s ease-out;text-align:center}
+.toast.good{background:rgba(25,120,60,.9)}.toast.bad{background:rgba(190,25,25,.92)}.toast.warn{background:rgba(190,120,10,.92)}.toast.brown{background:rgba(110,60,20,.95)}
+@keyframes pop{from{transform:scale(.6);opacity:0}}
+#bigalert{position:fixed;top:30%;left:50%;transform:translate(-50%,-50%);z-index:4;display:none;text-align:center;background:#6b3a12;color:#fff;border:6px solid #ffb020;border-radius:24px;padding:22px 34px;pointer-events:none;animation:pop .3s ease-out,pulse .5s .3s infinite alternate;max-width:92vw}
+#bigalert b{display:block;font:400 64px/1 Bungee;color:#ffd34d;text-shadow:4px 4px 0 #000}
+#bigalert span{display:block;font:900 22px Nunito;margin-top:10px}
+#bigalert.small{background:rgba(20,26,34,.92);border-color:#ffd34d}#bigalert.small b{font-size:40px}
+#urge.brown{background:#6b3a12;border:3px solid #ffb020;animation:pulse .5s infinite alternate}
+#urge.brown .row span:first-child::after{content:' · CODE BROWN'}
+[hidden]{display:none!important}
+input.addr,input#streetIn{display:block;width:100%;padding:8px 12px;background:#243041;color:#fff;font:900 17px Nunito;border-radius:12px;border:0;min-height:46px}
+label.chk{display:flex;gap:10px;align-items:center;font:800 16px Nunito}label.chk input{width:22px;height:22px}
+#prompt{bottom:110px;left:50%;transform:translateX(-50%);font:900 22px Nunito;background:#ffe08a;color:#111;padding:10px 18px;border-radius:14px;display:none;pointer-events:auto;cursor:pointer}
+#vignette{position:fixed;inset:0;pointer-events:none;z-index:1;box-shadow:inset 0 0 0 0 rgba(90,45,10,0);transition:box-shadow .3s}
+#splat{position:fixed;inset:0;pointer-events:none;z-index:3;opacity:0;transition:opacity .6s;background:radial-gradient(circle at 40% 45%,rgba(246,198,216,.95) 0 14%,transparent 15%),radial-gradient(circle at 62% 38%,rgba(246,198,216,.9) 0 9%,transparent 10%),radial-gradient(circle at 55% 62%,rgba(246,198,216,.9) 0 11%,transparent 12%),radial-gradient(circle at 30% 70%,rgba(246,198,216,.85) 0 6%,transparent 7%)}
+.screen{position:fixed;inset:0;z-index:5;display:none;align-items:center;justify-content:center;background:rgba(10,14,20,.72);padding:16px}
+.card{background:#141a22;border-radius:20px;padding:22px 26px;max-width:640px;width:100%;max-height:92vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+h1{font:400 52px/1.05 Bungee;margin:0 0 6px;color:#ff5a3c;text-shadow:3px 3px 0 #000}
+h2{font:400 30px/1.1 Bungee;margin:0 0 10px}
+.card p{margin:6px 0 12px;font-size:17px}
+label{display:block;font:900 15px Nunito;margin:12px 0 4px}
+select,button{font:900 17px Nunito;border-radius:12px;border:0;min-height:46px}
+select{width:100%;padding:8px 12px;background:#243041;color:#fff}
+button{padding:10px 18px;background:#ff5a3c;color:#fff;cursor:pointer}
+button.alt{background:#2c3a4d}button:disabled{opacity:.45;cursor:default}
+button:focus-visible,select:focus-visible{outline:3px solid #ffe08a;outline-offset:2px}
+.row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:15px;margin:10px 0}
+kbd{font:900 13px Nunito;background:#fff;color:#111;border-radius:6px;padding:2px 7px;box-shadow:0 2px 0 #888;white-space:nowrap}
+.shop{display:grid;gap:8px;margin:10px 0}
+.item{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;background:#1d2631;border-radius:12px;padding:10px 12px}
+.item b{font-size:17px}.item small{display:block;opacity:.8;font-size:14px}
+.big{font:400 40px Bungee;color:#7fe3ff}
+#trip{font:800 15px Nunito;color:#ffe08a;margin-top:8px;min-height:20px}
+.stars{font:400 44px Bungee;color:#ffd34d;letter-spacing:6px}
+#loading{position:fixed;inset:0;z-index:6;display:flex;align-items:center;justify-content:center;flex-direction:column;background:#141a22;font:900 20px Nunito}
+#touch{position:fixed;inset:auto 0 0 0;z-index:4;display:none;justify-content:space-between;align-items:flex-end;gap:8px;padding:0 max(10px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));pointer-events:none}
+#touch button{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;padding:0;color:#fff;border:2px solid rgba(255,255,255,.35);background:rgba(20,26,34,.45);min-height:0}
+#touch button.on{background:rgba(255,255,255,.5)}
+#touch .grp{display:flex;gap:10px;pointer-events:auto;align-items:flex-end}
+#touch .steer button{width:86px;height:86px;border-radius:50%;font-size:34px}
+#touch .pedals .gas{width:88px;height:118px;border-radius:22px;background:rgba(40,160,80,.55);font-size:18px}
+#touch .pedals .brake{width:78px;height:86px;border-radius:20px;background:rgba(190,40,40,.5);font-size:15px}
+#touch .pedals .drift{width:58px;height:58px;border-radius:16px;font-size:11px}
+#touch .acts{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;pointer-events:auto;max-width:330px;margin-bottom:2px}
+#touch .acts button{width:50px;height:50px;border-radius:14px;font-size:20px;line-height:1;display:flex;flex-direction:column;align-items:center;justify-content:center}
+#touch .acts small{font:900 9px Nunito;margin-top:2px;opacity:.9}
+.touchhelp{display:none}
+body.touch .gorow{position:sticky;bottom:-14px;background:#141a22;padding:8px 0;z-index:1}body.touch .gorow button{flex:1;min-height:52px}
+body.touch .touchhelp{display:block;font-size:15px!important;background:#1d2631;border-radius:12px;padding:10px 12px}
+body.touch .keys{display:none}
+body.touch{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;overscroll-behavior:none}
+body.touch #prompt{bottom:auto;top:46%;font-size:17px}
+/* phone in landscape: compact HUD that stays out of the thumbs' way */
+body.touch.compact #stats{top:6px;left:8px;font-size:13px;padding:4px 8px;border-radius:10px}
+body.touch.compact #stats #carname{display:none}
+body.touch.compact #goal{top:6px;min-width:0;padding:4px 12px;border-radius:10px;max-width:46vw}
+body.touch.compact #goal .lbl{font-size:10px}body.touch.compact #goal .name{font-size:14px}body.touch.compact #goal .dist{font-size:18px}body.touch.compact #goal .turn{font-size:12px;margin-top:2px}
+body.touch.compact #urge{top:6px;right:8px;width:150px;padding:5px 9px;border-radius:10px}
+body.touch.compact #urge .row{font-size:12px}body.touch.compact #urgebar{height:14px;margin:3px 0 2px}body.touch.compact #urge .fx{font-size:11px;min-height:0}body.touch.compact #inv{display:none}
+body.touch.compact #speedo{top:78px;bottom:auto;right:8px;width:150px;padding:5px 9px;border-radius:10px}
+body.touch.compact #spd{font-size:26px}body.touch.compact #spd small{font-size:11px}
+body.touch.compact .bar{font-size:10px;margin-top:2px}body.touch.compact .bar i{height:7px}body.touch.compact .bar span{width:40px}
+body.touch.compact #fixhint{font-size:10px!important}
+body.touch.compact #mini{top:56px;left:8px;bottom:auto;padding:4px;border-radius:10px}
+body.touch.compact #mini canvas{width:118px;height:118px;border-radius:8px}body.touch.compact #mini .cap{display:none}
+body.touch.compact #kids{top:186px;left:8px;width:150px;font-size:11px;padding:4px 8px;background:none;backdrop-filter:none}
+body.touch.compact #kids>div:not(.say){display:none}body.touch.compact #kids .say{font-size:12px}
+body.touch.compact #street{display:none}
+body.touch.compact #toasts{top:58px;width:min(420px,60vw)}body.touch.compact .toast{font-size:13px;padding:5px 10px}
+body.touch.compact #bigalert{top:38%;padding:10px 18px;border-width:4px}body.touch.compact #bigalert b{font-size:30px}body.touch.compact #bigalert span{font-size:14px}body.touch.compact #bigalert.small b{font-size:24px}
+body.touch.compact .card{padding:14px 16px;max-height:96vh;border-radius:14px}
+body.touch.compact h1{font-size:30px}body.touch.compact h2{font-size:22px}body.touch.compact .card p{font-size:14px;margin:4px 0 8px}
+body.touch.compact label{margin:6px 0 2px;font-size:13px}body.touch.compact select,body.touch.compact button{min-height:40px;font-size:15px}
+body.touch.compact #fight .card{max-width:min(840px,calc((100vh - 175px) * 1.9 + 16px))!important;padding:8px!important}
+body.touch.compact #fighthelp{font-size:13px!important;margin:4px 0!important}body.touch.compact #fighttitle{font-size:18px!important;margin:0 0 4px!important}
+body.touch.compact #fight button[data-f]{min-height:48px}body.touch.compact #fightescape{margin:4px 0 0!important}
+/* phone held upright */
+body.touch.portrait #touch .acts{position:fixed;left:0;right:0;bottom:calc(140px + env(safe-area-inset-bottom));max-width:none;padding:0 8px}
+body.touch.portrait #mini{top:auto;bottom:calc(205px + env(safe-area-inset-bottom))}
+body.touch.portrait #speedo{top:auto;bottom:calc(205px + env(safe-area-inset-bottom))}
+body.touch.portrait #goal{top:96px;max-width:94vw}
+body.touch.portrait #kids{display:none}
+@media(max-width:700px){#urge{width:170px}#mini canvas{width:150px;height:150px}#kids{display:none}#spd{font-size:40px}#speedo{width:160px}#goal .name{font-size:17px}#goal .dist{font-size:24px}#street{bottom:auto;top:150px;font-size:14px}h1{font-size:36px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="loading"><div>Loading East Hampton, CT…</div><div id="loadbytes" style="margin-top:8px;opacity:.8">0 KB</div></div>
+<canvas id="c"></canvas>
+<div id="vignette"></div><div id="splat"></div>
+
+<div class="hud panel" id="stats"><div>Time <span id="time">0:00</span></div><div id="money">$0</div><div style="font-size:13px;opacity:.8" id="carname"></div></div>
+<div class="hud panel" id="goal"><div class="lbl" id="goallbl">Drive to</div><div class="name" id="goalname">…</div><div class="dist" id="goaldist">–</div><div class="turn" id="turn"></div></div>
+<div class="hud panel" id="urge"><div class="row"><span>Urge to go</span><span id="urgepct">0%</span></div><div id="urgebar"><div id="urgefill"></div></div><div class="fx" id="urgefx"></div><div style="font:800 13px Nunito" id="inv"></div></div>
+<div class="hud panel" id="kids"><div>Back seat: Mia &amp; Leo</div><div class="shield">Kids are immune: never hurt</div><div class="say" id="kidsay"></div></div>
+<div class="hud" id="toasts"></div>
+<div class="hud panel" id="speedo"><div id="spd">0<small> mph</small></div>
+  <div class="bar"><span>Engine</span><i><b id="hEngine"></b></i></div>
+  <div class="bar"><span>Tires</span><i><b id="hTires"></b></i></div>
+  <div class="bar"><span>Body</span><i><b id="hBody"></b></i></div>
+  <div id="fixhint" style="font:900 13px Nunito;color:#ffe08a;margin-top:4px"></div>
+</div>
+<div class="hud panel" id="mini"><canvas id="minimap" width="460" height="460"></canvas><div class="cap" id="minicap"></div></div>
+<div class="hud panel" id="street"></div>
+<div class="hud" id="prompt"></div>
+
+<div id="touch">
+  <div class="grp steer"><button data-k="left" aria-label="Steer left">◀</button><button data-k="right" aria-label="Steer right">▶</button></div>
+  <div class="acts">
+    <button data-k="honk" aria-label="Honk">📯<small>Honk</small></button>
+    <button data-k="fix" aria-label="Hold to duct-tape the car">🩹<small>Hold fix</small></button>
+    <button data-k="repair" aria-label="GPS to repair shop">🔧<small>Shop</small></button>
+    <button data-k="hold" aria-label="Skip the toilet and race to the destination">🏁<small>Hold it</small></button>
+    <button data-k="i1" aria-label="Use mints">🍬<small id="tc1">0</small></button>
+    <button data-k="i2" aria-label="Use fiber bar">🌾<small id="tc2">0</small></button>
+    <button data-k="i3" aria-label="Use Stop-It">🛑<small id="tc3">0</small></button>
+    <button data-k="map" aria-label="Zoom minimap">🗺️<small>Map</small></button>
+    <button data-k="reset" aria-label="Back onto the road">↩️<small>Road</small></button>
+    <button data-k="pause" aria-label="Pause">⏸️<small>Pause</small></button>
+  </div>
+  <div class="grp pedals"><button data-k="drift" class="drift" aria-label="Handbrake">DRIFT</button><button data-k="brake" class="brake" aria-label="Brake">BRAKE</button><button data-k="gas" class="gas" aria-label="Gas">GAS</button></div>
+</div>
+
+<div class="screen" id="menu"><div class="card">
+  <h1>Road Trip</h1>
+  <p>Family road trip through <b id="townName">East Hampton, CT</b>. Real roads. Real buildings. Dad ate the gas-station burrito. Get from <b>A</b> to <b>B</b> fast, and find a toilet before it's too late.</p>
+  <details id="anywhere" style="margin:10px 0;padding:10px 12px;background:#1b2533;border-radius:14px">
+    <summary style="font:900 17px Nunito;cursor:pointer">🌎 Play anywhere: type two real addresses</summary>
+    <label for="fromIn">A: Start address</label><input id="fromIn" class="addr" placeholder="e.g. 20 Main St, East Hampton, CT" autocomplete="street-address">
+    <label for="toIn">B: Destination address</label><input id="toIn" class="addr" placeholder="e.g. Hurd State Park, CT" autocomplete="off">
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px"><button id="buildGo" type="button">Build this map</button><button id="homeGo" type="button" hidden>Back to East Hampton</button></div>
+    <p style="font-size:13px;opacity:.75;margin:6px 0 0">Up to 5.5 miles apart. Building takes about 20 to 60 seconds.</p>
+  </details>
+  <label for="selMode">Mode</label>
+  <select id="selMode"><option value="trip">Road trip: get from A to B before nature calls</option><option value="free">Free roam: drive anywhere, explore your street</option></select>
+  <div class="row2" id="tripOpts">
+    <div><label for="selA">A: Start</label><select id="selA"></select></div>
+    <div><label for="selB">B: Destination</label><select id="selB"></select></div>
+  </div>
+  <div id="freeOpts" hidden>
+    <label for="streetIn">Start on this street (type to search)</label>
+    <input id="streetIn" list="streets" placeholder="e.g. Main Street" autocomplete="off">
+    <datalist id="streets"></datalist>
+    <label class="chk"><input type="checkbox" id="urgeOn"> Keep the urge meter on (bathroom emergencies)</label>
+  </div>
+  <label for="selCar">Vehicle</label><select id="selCar"></select>
+  <div id="trip"></div>
+  <p class="touchhelp">📱 <b>Phone controls:</b> ◀ ▶ steer on the left, GAS and BRAKE on the right. Small buttons in the middle: honk, hold 🩹 to duct-tape, 🔧 GPS to a repair shop, snacks, map, pause. Tap the yellow box to use a toilet or shop. <b>Turn your phone sideways</b> for the best view.</p>
+  <div class="keys">
+    <kbd>W A S D / Arrows</kbd><span>Drive and steer</span>
+    <kbd>Space</kbd><span>Handbrake (drift)</span>
+    <kbd>H</kbd><span>Honk: cars may move over… or get mad</span>
+    <kbd>E</kbd><span>Use toilet, shop, or garage when stopped at a glowing ring</span>
+    <kbd>1 2 3</kbd><span>Use items (mints, fiber bar, Stop-It)</span>
+    <kbd>F</kbd><span>Stop and hold to duct-tape the car (free, up to 70%)</span>
+    <kbd>G</kbd><span>GPS to the nearest repair shop (gas station)</span>
+    <kbd>B</kbd><span>During Code Brown: skip the toilet and race to the destination (press again for the toilet)</span>
+    <kbd>J / K</kbd><span>Fistfight: punch / hold to block</span>
+    <kbd>M</kbd><span>Zoom the minimap out (great for exploring)</span>
+    <kbd>C</kbd><span>Camera</span> <kbd>R</kbd><span>Back onto the road</span> <kbd>N</kbd><span>Sound on/off</span> <kbd>P</kbd><span>Pause</span>
+  </div>
+  <div class="gorow" style="display:flex;gap:10px;flex-wrap:wrap"><button id="go">Start the trip</button></div>
+  <p style="font-size:13px;opacity:.7;margin-top:12px">Map data © OpenStreetMap contributors and Overture Maps Foundation. Store names are parodies.</p>
+</div></div>
+
+<div id="bigalert"><b></b><span></span></div>
+<div class="screen" id="fight" style="background:rgba(10,14,20,.6)"><div class="card" style="max-width:840px;padding:14px">
+  <h2 id="fighttitle" style="text-align:center;margin:0 0 8px">ROAD RAGE BRAWL!</h2>
+  <canvas id="fightcv" width="800" height="420" style="width:100%;border-radius:12px;display:block"></canvas>
+  <p id="fighthelp" style="text-align:center;font-size:18px;margin:10px 0"></p>
+  <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap"><button data-f="j" style="min-width:150px">PUNCH (J)</button><button data-f="k" class="alt" style="min-width:150px">BLOCK (hold K)</button><button data-f="l" id="stinkBtn" style="min-width:150px;background:#7a4a1e" hidden>💩 STINK BOMB (L)</button></div>
+  <p id="fightescape" style="text-align:center;margin:8px 0 0">Not worth it? <button data-f="w" class="alt">Floor it! (W)</button></p>
+</div></div>
+<div class="screen" id="modal"><div class="card" id="modalcard"></div></div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","@dimforge/rapier3d-compat":"https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.21.0/dist/rapier.mjs"}}</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
