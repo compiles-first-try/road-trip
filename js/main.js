@@ -498,7 +498,8 @@ function endTrip(win) {
     };
   }, true);
 }
-function pause() { openModal(`<h2>Paused</h2><p>Urge is paused too. Lucky.</p><button data-a="r">Resume</button> <button class="alt" data-a="q">Quit trip</button>`, () => { $('modalcard').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.a === 'r') closeModal(); else { $('modal').style.display = 'none'; refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu'; } }; }); S.paused = true; }
+const toggleMirror = () => { profile.mirror = profile.mirror === false; mirror.dirty = true; saveProfile(); }, mirrorLabel = () => 'Mirror: ' + (profile.mirror === false ? 'off' : 'on');
+function pause() { openModal(`<h2>Paused</h2><p>Urge is paused too. Lucky.</p><button data-a="r">Resume</button> <button class="alt" data-a="m">🪞 ${mirrorLabel()}</button> <button class="alt" data-a="q">Quit trip</button>`, () => { $('modalcard').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.a === 'm') { toggleMirror(); b.textContent = '🪞 ' + mirrorLabel(); return; } if (b.dataset.a === 'r') closeModal(); else { $('modal').style.display = 'none'; refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu'; } }; }); S.paused = true; }
 
 // ---------------- input ----------------
 addEventListener('keydown', e => {
@@ -508,7 +509,7 @@ addEventListener('keydown', e => {
   if (S.mode === 'drive') {
     if (k === 'h') { sfx('honk'); const n = traffic.honk(P); if (n) toast('HONK!'); }
     if (k === 'c') S.cam = (S.cam + 1) % 2;
-    if (k === 'v') { profile.mirror = profile.mirror === false; saveProfile(); toast(profile.mirror ? 'Mirror on' : 'Mirror off'); }
+    if (k === 'v') { toggleMirror(); toast(profile.mirror ? 'Mirror on' : 'Mirror off'); }
     if (k === 'm') S.mapZoom = (S.mapZoom + 1) % 3;
     if (k === 'g') routeRepair();
     if (k === 'b') toggleHoldIt();
@@ -867,7 +868,7 @@ const AQ_STEPS = [
   () => { mirror.every *= 2; return true; },
   () => renderer.getPixelRatio() > 1 && (renderer.setPixelRatio(1), resize(), true),
   () => renderer.shadowMap.enabled && (renderer.shadowMap.enabled = false, sun.castShadow = false, recompile(), true),
-  () => { mirror.on = false; grass.setOn(false); setSimple(); recompile(); return true; },
+  () => { mirror.every *= 2; grass.setOn(false); setSimple(); recompile(); return true; },
   () => { renderer.setPixelRatio(renderer.getPixelRatio() * 0.75); resize(); return true; },
 ];
 function autoQuality(raw) {
