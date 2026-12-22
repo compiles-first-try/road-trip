@@ -195,10 +195,11 @@ export class Traffic {
   }
   addAnger(c, amt, why) {
     if (c.state !== 'drive') return;
-    c.anger += amt;
+    c.anger += amt * (this.game.shiny?.() ? 0.5 : 1);
     if (c.anger >= 100 && this.cars.filter(k => k.state === 'rage').length < 3) this.startRage(c, why);
     else if (c.anger >= 40 && !c.bubble) this.bubble(c, ['Hey!!', 'Seriously?', 'HONK HONK', 'Unbelievable.'][Math.floor(Math.random() * 4)], '#f5a623', 2);
   }
+  calm(c) { this.remove(c); }
   startRage(c, why) {
     c.state = 'rage'; c.rageT = 32; c.speed = Math.max(c.speed, 10);
     c.mesh.userData.bodyMat.color.setHex(0xd01818); c.mesh.userData.bodyMat.emissive = new THREE.Color(0x400000);

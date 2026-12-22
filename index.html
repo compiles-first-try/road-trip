@@ -37,6 +37,7 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 .bar span{width:52px;text-align:left}
 .bar i{flex:1;height:10px;border-radius:5px;background:#333;overflow:hidden;display:block}
 .bar b{display:block;height:100%;background:var(--ok)}
+#mirror{display:none;top:150px;right:12px;width:250px;height:86px;border:4px solid #15181c;border-radius:14px;box-shadow:0 3px 10px rgba(0,0,0,.45),inset 0 0 0 1px rgba(255,255,255,.18)}#mirror.mad{border-color:#ff3b2f}
 #mini{bottom:14px;left:14px;padding:6px}
 #mini canvas{display:block;border-radius:10px;width:230px;height:230px}
 #mini .cap{font:800 12px Nunito;opacity:.85;margin-top:4px;max-width:230px}
@@ -96,7 +97,7 @@ kbd{font:900 13px Nunito;background:#fff;color:#111;border-radius:6px;padding:2p
 #touch .acts button{width:50px;height:50px;border-radius:14px;font-size:20px;line-height:1;display:flex;flex-direction:column;align-items:center;justify-content:center}
 #touch .acts small{font:900 9px Nunito;margin-top:2px;opacity:.9}
 .touchhelp{display:none}
-body.touch .gorow{position:sticky;bottom:-14px;background:#141a22;padding:8px 0;z-index:1}body.touch .gorow button{flex:1;min-height:52px}
+.gorow{position:sticky;bottom:-22px;background:#141a22;padding:10px 0;z-index:1}.gorow button{flex:1;min-height:52px}body.touch.compact .gorow{bottom:-14px}
 body.touch .touchhelp{display:block;font-size:15px!important;background:#1d2631;border-radius:12px;padding:10px 12px}
 body.touch .keys{display:none}
 body.touch{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;overscroll-behavior:none}
@@ -125,10 +126,12 @@ body.touch.compact label{margin:6px 0 2px;font-size:13px}body.touch.compact sele
 body.touch.compact #fight .card{max-width:min(840px,calc((100vh - 175px) * 1.9 + 16px))!important;padding:8px!important}
 body.touch.compact #fighthelp{font-size:13px!important;margin:4px 0!important}body.touch.compact #fighttitle{font-size:18px!important;margin:0 0 4px!important}
 body.touch.compact #fight button[data-f]{min-height:48px}body.touch.compact #fightescape{margin:4px 0 0!important}
+body.touch.compact #mirror{left:8px;right:auto;width:142px;height:50px;border-width:3px;border-radius:9px}
 /* phone held upright */
+body.touch.compact.portrait #mirror{left:50%!important;margin-left:-71px}
 body.touch.portrait #touch .acts{position:fixed;left:0;right:0;bottom:calc(140px + env(safe-area-inset-bottom));max-width:none;padding:0 8px}
-body.touch.portrait #mini{top:auto;bottom:calc(205px + env(safe-area-inset-bottom))}
-body.touch.portrait #speedo{top:auto;bottom:calc(205px + env(safe-area-inset-bottom))}
+body.touch.portrait #mini{top:auto;bottom:calc(262px + env(safe-area-inset-bottom))}
+body.touch.portrait #speedo{top:auto;bottom:calc(262px + env(safe-area-inset-bottom))}
 body.touch.portrait #goal{top:96px;max-width:94vw}
 body.touch.portrait #street{top:182px;max-width:92vw}body.touch.portrait #toasts{top:222px}
 body.touch.portrait #kids{display:none}
@@ -144,7 +147,7 @@ body.touch.portrait #kids{display:none}
 <div class="hud panel" id="stats"><div>Time <span id="time">0:00</span></div><div id="money">$0</div><div style="font-size:13px;opacity:.8" id="carname"></div></div>
 <div class="hud panel" id="goal"><div class="lbl" id="goallbl">Drive to</div><div class="name" id="goalname">…</div><div class="dist" id="goaldist">–</div><div class="turn" id="turn"></div></div>
 <div class="hud panel" id="urge"><div class="row"><span>Urge to go</span><span id="urgepct">0%</span></div><div id="urgebar"><div id="urgefill"></div></div><div class="fx" id="urgefx"></div><div style="font:800 13px Nunito" id="inv"></div></div>
-<div class="hud panel" id="kids"><div>Back seat: Mia &amp; Leo</div><div class="shield">Kids are immune: never hurt</div><div class="say" id="kidsay"></div></div>
+<div class="hud panel" id="kids"><div id="kidswho">Back seat: Mia &amp; Leo</div><div class="shield" id="kidssub">Kids are immune: never hurt</div><div class="say" id="kidsay"></div></div>
 <div class="hud" id="toasts"></div>
 <div class="hud panel" id="speedo"><div id="spd">0<small> mph</small></div>
   <div class="bar"><span>Engine</span><i><b id="hEngine"></b></i></div>
@@ -152,6 +155,7 @@ body.touch.portrait #kids{display:none}
   <div class="bar"><span>Body</span><i><b id="hBody"></b></i></div>
   <div id="fixhint" style="font:900 13px Nunito;color:#ffe08a;margin-top:4px"></div>
 </div>
+<div class="hud" id="mirror" aria-label="Rear-view mirror"></div>
 <div class="hud panel" id="mini"><canvas id="minimap" width="460" height="460"></canvas><div class="cap" id="minicap"></div></div>
 <div class="hud panel" id="street"></div>
 <div class="hud" id="prompt"></div>
@@ -166,6 +170,8 @@ body.touch.portrait #kids{display:none}
     <button data-k="i1" aria-label="Use mints">🍬<small id="tc1">0</small></button>
     <button data-k="i2" aria-label="Use fiber bar">🌾<small id="tc2">0</small></button>
     <button data-k="i3" aria-label="Use Stop-It">🛑<small id="tc3">0</small></button>
+    <button data-k="i4" id="tb4" hidden aria-label="Use Mega Tape">🧻<small id="tc4">0</small></button>
+    <button data-k="i5" id="tb5" hidden aria-label="Throw a Peace Pie">🥧<small id="tc5">0</small></button>
     <button data-k="map" aria-label="Zoom minimap">🗺️<small>Map</small></button>
     <button data-k="reset" aria-label="Back onto the road">↩️<small>Road</small></button>
     <button data-k="pause" aria-label="Pause">⏸️<small>Pause</small></button>
@@ -203,16 +209,16 @@ body.touch.portrait #kids{display:none}
     <kbd>Space</kbd><span>Handbrake (drift)</span>
     <kbd>H</kbd><span>Honk: cars may move over… or get mad</span>
     <kbd>E</kbd><span>Use toilet, shop, or garage when stopped at a glowing ring</span>
-    <kbd>1 2 3</kbd><span>Use items (mints, fiber bar, Stop-It)</span>
+    <kbd>1 2 3 4 5</kbd><span>Use items (mints, fiber bar, Stop-It, Mega Tape, Peace Pie)</span>
     <kbd>F</kbd><span>Stop and hold to duct-tape the car (free, up to 70%)</span>
     <kbd>G</kbd><span>GPS to the nearest repair shop (gas station)</span>
     <kbd>B</kbd><span>During Code Brown: skip the toilet and race to the destination (press again for the toilet)</span>
     <kbd>J / K</kbd><span>Fistfight: punch / hold to block</span>
     <kbd>M</kbd><span>Zoom the minimap out (great for exploring)</span>
-    <kbd>C</kbd><span>Camera</span> <kbd>R</kbd><span>Back onto the road</span> <kbd>N</kbd><span>Sound on/off</span> <kbd>P</kbd><span>Pause</span>
+    <kbd>C</kbd><span>Camera</span> <kbd>V</kbd><span>Rear-view mirror on/off</span> <kbd>R</kbd><span>Back onto the road</span> <kbd>N</kbd><span>Sound on/off</span> <kbd>P</kbd><span>Pause</span>
   </div>
   <div class="gorow" style="display:flex;gap:10px;flex-wrap:wrap"><button id="go">Start the trip</button></div>
-  <p style="font-size:13px;opacity:.7;margin-top:12px">Map data © OpenStreetMap contributors and Overture Maps Foundation. Roads, buildings, trees and hills from the CT GIS Office, NOAA and USGS lidar surveys. Aerial photos: USDA NAIP via USGS The National Map. Cars by Kenney (CC0). Store names are parodies.</p>
+  <p style="font-size:13px;opacity:.7;margin-top:12px">Map data © OpenStreetMap contributors and Overture Maps Foundation. Roads, buildings, trees and hills from the CT GIS Office, NOAA and USGS lidar surveys. Aerial photos: USDA NAIP via USGS The National Map. Cars by Kenney (CC0); kart, e-bike, bus and motorhome made for this game. Store names are parodies.</p>
 </div></div>
 
 <div id="bigalert"><b></b><span></span></div>

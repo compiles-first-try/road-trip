@@ -3,10 +3,11 @@
 // that builds 3D roads/buildings/trees near the player and throws away far tiles.
 import * as THREE from 'three';
 import * as GFX from './gfx.js';
+import { Trails } from './trails.js';
 import { MeshBuf, addBuilding } from './buildings.js';
 
 // asphalt as it looks in the aerial photo (fresh black, worn grey), kept dark enough for the lane paint to read
-const roadTone = e => { if (!(e.ac >= 0)) return 0; const f = v => Math.round(Math.min(118, Math.max(44, 14 + v * 0.58))); return f(e.ac >> 16) << 16 | f(e.ac >> 8 & 255) << 8 | f(e.ac & 255); };
+const roadTone = e => { if (!(e.ac >= 0)) return 0; const f = v => Math.round(Math.min(120, Math.max(76, 52 + v * 0.42))); return f(e.ac >> 16) << 16 | f(e.ac >> 8 & 255) << 8 | f(e.ac & 255); };
 const ROAD_COLOR = { motorway: 0x34373c, trunk: 0x35383d, primary: 0x3a3d42, secondary: 0x3d4045, tertiary: 0x42454a,
   residential: 0x4a4d52, unclassified: 0x4a4d52, unknown: 0x4e5156, service: 0x5b5d61, track: 0x8a7756 };
 const ROAD_Y = { track: 0.03, service: 0.05, unknown: 0.06, unclassified: 0.07, residential: 0.08, tertiary: 0.10,
@@ -28,10 +29,18 @@ const WALLS = {
 };
 const HOUSE_ROOFS = [0x5b4a44, 0x3f4247, 0x6b3b32, 0x4a5560, 0x55504a, 0x2f3a45];
 export const SPECIAL = {
-  gas: { color: 0xd9452b, label: 'GAS + WC', toilet: true },
-  csv: { color: 0xc8102e, label: 'CSV DRIVE-THRU', toilet: false },
+  gas: { color: 0xd9452b, label: 'GAS + WC', toilet: true, mm: 'FIX' },
+  csv: { color: 0xc8102e, label: 'CSV DRIVE-THRU', toilet: false, mm: 'C' },
   food: { color: 0xf2a922, label: 'FOOD + WC', toilet: true },
   store: { color: 0x2e7bd6, label: 'STORE + WC', toilet: true },
+  auto: { color: 0x5b6472, label: 'REPAIRS + GARAGE', mm: 'FIX' },
+  hard: { color: 0xb5451f, label: 'HARDWARE', mm: 'H' },
+  bike: { color: 0x1f9e8f, label: 'BIKES + KARTS', mm: 'BK' },
+  wash: { color: 0x2aa7e0, label: 'CAR WASH', mm: 'W' },
+  fun: { color: 0x8e3fc0, label: 'BOWLING + WC', toilet: true },
+  public: { color: 0x3c5a8a, label: 'FREE WC', toilet: true },
+  bargain: { color: 0xd6a312, label: 'BARGAINS', mm: '$' },
+  farm: { color: 0x3f9142, label: 'FARM STAND', mm: 'F' },
 };
 
 const CELL = 40; // road segment hash cell (m)
@@ -46,6 +55,13 @@ const PDS = 4;          // road profile sample spacing (m)
 const SHOULDER = 3;     // terrain is flattened to road height this far past the road edge (m)
 const BLEND = 6;        // ...then blends back to the natural ground over this distance (m)
 const CAMBER = 0.012;   // road crown: drop per metre from the centreline
+const RANK = { track: 0, service: 1, unknown: 1, unclassified: 2, residential: 2, tertiary: 3, secondary: 4, primary: 5, trunk: 6, motorway: 7 };
+const crown = d => CAMBER * (Math.sqrt(d * d + 0.8) - 0.894); // rounded road crown, no ridge down the middle
+const cr = (P, s) => { // P: {n, ds, y, g0, g1}
+  let f = s / P.ds; f = f < 0 ? 0 : f > P.n ? P.n : f; const Y = P.y, i = Math.min(P.n - 1, f | 0), u = f - i, b = Y[i], c = Y[i + 1], a = i > 0 ? Y[i - 1] : P.g0, d = i + 2 <= P.n ? Y[i + 2] : P.g1;
+  return b + 0.5 * u * (c - a + u * (2 * a - 5 * b + 4 * c - d + u * (3 * (b - c) + d - a)));
+};
+const JOIN = 5.5;          // overlapping road surfaces melt together over this many metres
 const MAXG = 0.15;      // max road grade
 const F2MAX = 12;       // max 2 m DEM regions kept in memory
 const SKIRT = 1.5;      // terrain patch skirt depth (hides LOD cracks)
@@ -117,6 +133,7 @@ export class World {
       const buf = new Uint8Array(got); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length; }
       m = JSON.parse(new TextDecoder().decode(buf));
     }
+    this.trails = new Trails(src ? src.trails : await fetch('data/trails.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : []).catch(() => []));
     this.meta = m; this.nodes = m.nodes; this.edges = m.edges; this.specials = m.specials; this.dest = m.dest;
     this.tileSize = m.tile; this.pack = m.pack || 3; this.packs = new Map(); this.tileExists = new Set(m.tiles.map(([x, z]) => x + ',' + z));
     if (!m.wt) for (const e of this.edges) e.w = +(e.w * 1.15).toFixed(2); // guessed widths: a little wider for drivability. Surveyed widths (meta.wt) are used as they are
@@ -128,7 +145,8 @@ export class World {
     // adjacency
     this.adj = this.nodes.map(() => []);
     this.edges.forEach((e, i) => { this.adj[e.a].push({ e: i, dir: 1, to: e.b }); this.adj[e.b].push({ e: i, dir: -1, to: e.a, against: e.o }); });
-    // junction plateaus: where 3+ roads meet, every road is level with the node out to the widest road's edge
+    this.findThru(); this.edges.forEach((e, i) => { e.id = i; e.sa = this.adj[e.a].length > 2 && !this.partner(e, e.a); e.sb = this.adj[e.b].length > 2 && !this.partner(e, e.b); }); // side-road ends
+    // where 3+ roads meet, side roads lie on the main road's surface out to the widest road's edge
     this.nodeJ = new Float32Array(this.nodes.length); this.nH = new Float32Array(this.nodes.length); this.nHv = new Int32Array(this.nodes.length).fill(-1);
     this.adj.forEach((l, n) => { if (l.length >= 3) this.nodeJ[n] = Math.max(...l.map(a => this.edges[a.e].w / 2)) + 1; });
     // narrow forks: two roads leaving a node at a small angle overlap for a while; keep both level with the node until they separate
@@ -290,34 +308,54 @@ export class World {
     if (D.nx !== D.nz) return bil2(D.a, D.nx, D.nz, (x - D.x0) / D.step, (z - D.z0) / D.step) * 0.1;
     return bil(D.a, D.nx, (x - D.x0) / D.step, (z - D.z0) / D.step) * 0.1;
   }
-  nodeH(n) {
-    if (this.nHv[n] !== this.demVer) { const [x, z] = this.nodes[n]; this.nH[n] = (this.hRaw(x, z) * 2 + this.hRaw(x + 2, z) + this.hRaw(x - 2, z) + this.hRaw(x, z + 2) + this.hRaw(x, z - 2)) / 6; this.nHv[n] = this.demVer; }
-    return this.nH[n];
+  // graded road profile along an edge: centreline samples every ~4 m, smoothed, grade-limited, straight decks over bridges / through tunnels.
+  // At a join the main road keeps its own slope and runs straight through; the other roads bend to meet its surface.
+  // thru[node] = the two arms that carry on into each other (best class, then straightest), or null
+  findThru() {
+    this.thru = this.adj.map((L, n) => {
+      if (L.length < 2) return null; const A = L.map(a => { const e = this.edges[a.e], p = this.pointOnEdge(e, Math.min(8, e.L), a.dir), o = this.nodes[n], dx = p.x - o[0], dz = p.z - o[1], l = Math.hypot(dx, dz) || 1; return { e, dir: a.dir, dx: dx / l, dz: dz / l, r: RANK[e.c] ?? 2 }; });
+      let best = null, bs = -Infinity;
+      for (let i = 0; i < A.length; i++) for (let k = i + 1; k < A.length; k++) {
+        const a = A[i], b = A[k]; if (a.e === b.e) continue; const cos = a.dx * b.dx + a.dz * b.dz, sc = Math.min(a.r, b.r) * 2 - cos * 3 + (a.e.n && a.e.n === b.e.n ? 1.5 : 0) + (a.e.w + b.e.w) * 0.02;
+        if ((cos < -0.3 || L.length === 2) && sc > bs) { bs = sc; best = [a, b]; }
+      }
+      return best;
+    });
   }
-  // graded road profile along an edge: centreline samples every ~4 m, smoothed, grade-limited,
-  // pinned to shared node heights (flat plateau at junctions), straight decks over bridges / through tunnels
-  prof(e) {
-    if (e.pv === this.demVer) return e.pr;
-    const L = e.L, n = Math.max(1, Math.ceil(L / PDS)), ds = L / n, p = e.p, c = e.cum;
-    let a = new Float32Array(n + 1), b = new Float32Array(n + 1);
+  // the arm that carries on from edge e at node n, or null
+  partner(e, n) { const t = this.thru[n]; return !t ? null : t[0].e === e ? t[1] : t[1].e === e ? t[0] : null; }
+  rawAt(e, dir, s) { const p = this.pointOnEdge(e, Math.min(e.L, s), dir); return this.hRaw(p.x, p.z); }
+  // smoothed ground height of a node, taken along its main road
+  nodeH(n) {
+    if (this.nHv[n] === this.demVer) return this.nH[n];
+    const T = this.thru[n] || (this.adj[n].length === 1 ? [{ e: this.edges[this.adj[n][0].e], dir: this.adj[n][0].dir }] : null), o = this.nodes[n]; let y;
+    if (!T) y = this.hRaw(o[0], o[1]);
+    else { const w = [5, 4, 3, 2, 1], c = this.hRaw(o[0], o[1]); y = c * 5; for (let k = 1; k < 5; k++) { const a = this.rawAt(T[0].e, T[0].dir, k * PDS); y += w[k] * (a + (T[1] ? this.rawAt(T[1].e, T[1].dir, k * PDS) : a)); } y /= 25; }
+    this.nHv[n] = this.demVer; return (this.nH[n] = y);
+  }
+  // first pass: every edge on its own ground, continuous through the nodes it passes straight across
+  prof0(e) {
+    if (e.pv0 === this.demVer) return e.pr0;
+    const L = e.L, n = Math.max(1, Math.ceil(L / PDS)), ds = L / n, p = e.p, c = e.cum, X = 4, N = n + 1 + 2 * X;
+    let a = new Float32Array(N), b = new Float32Array(N);
     for (let i = 0, seg = 1; i <= n; i++) {
       const s = i * ds; while (seg < c.length - 1 && c[seg] < s) seg++;
       const l = c[seg] - c[seg - 1] || 1e-6, t = Math.min(1, Math.max(0, (s - c[seg - 1]) / l));
-      a[i] = this.hRaw(p[seg - 1][0] + (p[seg][0] - p[seg - 1][0]) * t, p[seg - 1][1] + (p[seg][1] - p[seg - 1][1]) * t);
+      a[i + X] = this.hRaw(p[seg - 1][0] + (p[seg][0] - p[seg - 1][0]) * t, p[seg - 1][1] + (p[seg][1] - p[seg - 1][1]) * t);
     }
-    const straight = y => { if (e.rng) for (const r of e.rng) { const i0 = Math.max(0, Math.floor(r.s0 / ds)), i1 = Math.min(n, Math.ceil(r.s1 / ds)); for (let i = i0 + 1; i < i1; i++) y[i] = y[i0] + (y[i1] - y[i0]) * (i - i0) / (i1 - i0); } };
-    straight(a);
+    const straight = (y, o) => { if (e.rng) for (const r of e.rng) { const i0 = Math.max(0, Math.floor(r.s0 / ds)), i1 = Math.min(n, Math.ceil(r.s1 / ds)); for (let i = i0 + 1; i < i1; i++) y[o + i] = y[o + i0] + (y[o + i1] - y[o + i0]) * (i - i0) / (i1 - i0); } };
+    straight(a, X); const qa = this.partner(e, e.a), qb = this.partner(e, e.b);
+    for (let k = 1; k <= X; k++) { a[X - k] = qa ? this.rawAt(qa.e, qa.dir, k * ds) : a[X + Math.min(n, k)]; a[X + n + k] = qb ? this.rawAt(qb.e, qb.dir, k * ds) : a[X + n - Math.min(n, k)]; }
     for (let pass = 0; pass < 2; pass++) { // two box passes, radius 2 samples (~±8 m)
-      for (let i = 0; i <= n; i++) { let sum = 0; for (let j = i - 2; j <= i + 2; j++) sum += a[j < 0 ? 0 : j > n ? n : j]; b[i] = sum / 5; }
+      for (let i = 0; i < N; i++) { let sum = 0; for (let j = i - 2; j <= i + 2; j++) sum += a[j < 0 ? 0 : j >= N ? N - 1 : j]; b[i] = sum / 5; }
       const t = a; a = b; b = t;
     }
-    const na = this.nodeH(e.a), nb = this.nodeH(e.b), Ja = e.Ja, Jb = e.Jb, R = 18, y = b, lock = new Uint8Array(n + 1);
-    for (let i = 0; i <= n; i++) {
-      const s = i * ds; let fa = s <= Ja ? 1 : s >= Ja + R ? 0 : ss3(1 - (s - Ja) / R), fb = L - s <= Jb ? 1 : L - s >= Jb + R ? 0 : ss3(1 - (L - s - Jb) / R);
-      lock[i] = i === 0 || i === n || s <= Ja || L - s <= Jb ? 1 : 0;
-      if (fa + fb > 1) { const k = 1 / (fa + fb); fa *= k; fb *= k; }
-      y[i] = a[i] + fa * (na - a[i]) + fb * (nb - a[i]);
-    }
+    const y = a.slice(X, X + n + 1), da = this.nodeH(e.a) - y[0], db = this.nodeH(e.b) - y[n], R = Math.min(18, L), lock = new Uint8Array(n + 1); lock[0] = lock[n] = 1;
+    for (let i = 0; i <= n; i++) { const s = i * ds; y[i] += (s < R ? da * ss3(1 - s / R) : 0) + (L - s < R ? db * ss3(1 - (L - s) / R) : 0); }
+    this.limit(y, lock, n, ds); straight(y, 0);
+    e.pr0 = { n, ds, y }; e.pv0 = this.demVer; return e.pr0;
+  }
+  limit(y, lock, n, ds) {
     const g = MAXG * ds;
     for (let it = 0; it < 8; it++) {
       let ch = false;
@@ -328,50 +366,109 @@ export class World {
       }
       if (!ch) break;
     }
-    straight(y);
-    e.pr = { n, ds, y }; e.pv = this.demVer; return e.pr;
   }
-  profY(e, s) { const P = this.prof(e); let f = s / P.ds; if (f < 0) f = 0; else if (f > P.n) f = P.n; const i = Math.min(P.n - 1, f | 0), u = f - i; return P.y[i] + (P.y[i + 1] - P.y[i]) * u; }
-  // nearest road influence at a point: graded road (be) and bridge/tunnel deck (se)
+  // where a small road runs over a bigger one without a mapped join (parking lanes beside a street), it takes the bigger one's height
+  overlaps(e, B) {
+    if (e.ov) return e.ov; const o = [], r = RANK[e.c] ?? 2, id = e.id;
+    for (let i = 1; i < B.n; i++) {
+      if (e.rng && this.kindAt(e, i * B.ds)) continue; const q = this.pointOnEdge(e, i * B.ds, 1), l = this.segHash.get(ckey(Math.floor(q.x / CELL), Math.floor(q.z / CELL))) || []; let b = null;
+      for (let k = 0; k < l.length; k += 2) {
+        const f = this.edges[l[k]], fr = RANK[f.c] ?? 2; if (f === e || fr < r || (fr === r && l[k] > id) || f.a === e.a || f.a === e.b || f.b === e.a || f.b === e.b) continue;
+        const [x1, z1] = f.p[l[k + 1] - 1], [x2, z2] = f.p[l[k + 1]], dx = x2 - x1, dz = z2 - z1, t = Math.max(0, Math.min(1, ((q.x - x1) * dx + (q.z - z1) * dz) / (dx * dx + dz * dz || 1e-6))), d = Math.hypot(q.x - x1 - dx * t, q.z - z1 - dz * t), m = d - f.w / 2; if (m > JOIN || (b && m >= b.m)) continue;
+        const s = f.cum[l[k + 1] - 1] + (f.cum[l[k + 1]] - f.cum[l[k + 1] - 1]) * t; if (f.rng && this.kindAt(f, s)) continue; b = { i, e: f, s, m, d: Math.min(d, f.w / 2), w: ss3(1 - Math.max(0, m) / JOIN) };
+      }
+      if (b) o.push(b);
+    }
+    return (e.ov = o);
+  }
+  // height of the main road's surface near node n, at a point beside or on it
+  thruY(n, x, z) {
+    const T = this.thru[n], o = this.nodes[n]; if (!T) return this.nodeH(n);
+    const px = x - o[0], pz = z - o[1], u = px * T[0].dx + pz * T[0].dz, v = px * T[1].dx + pz * T[1].dz, t = u >= v ? T[0] : T[1], s = Math.max(0, Math.min(t.e.L, u >= v ? u : v)), q = this.pointOnEdge(t.e, s, t.dir), d = Math.hypot(x - q.x, z - q.z);
+    const P = t.e.pv === this.demVer || !t.e.busy ? this.prof(t.e) : this.prof0(t.e); if (P.g0 === undefined) this.ghosts(t.e, P);
+    return cr(P, t.dir > 0 ? s : t.e.L - s) - crown(Math.min(d, t.e.w / 2));
+  }
+  prof(e) {
+    if (e.pv === this.demVer) return e.pr; const B = this.prof0(e), { n, ds } = B;
+    const ja = e.sa, jb = e.sb;
+    const ov = this.overlaps(e, B); if (!ja && !jb && !ov.length) { e.pr = B; e.pv = this.demVer; return B; }
+    e.busy = true; const y = B.y.slice(), L = e.L, R = 30, lock = new Uint8Array(n + 1); lock[0] = lock[n] = 1;
+    for (let i = 0; i <= n; i++) {
+      const s = i * ds; let fa = !ja ? 0 : s <= e.Ja ? 1 : s >= e.Ja + R ? 0 : ss3(1 - (s - e.Ja) / R), fb = !jb ? 0 : L - s <= e.Jb ? 1 : L - s >= e.Jb + R ? 0 : ss3(1 - (L - s - e.Jb) / R); 
+      { const h = Math.max(1, L * 0.5); fa *= ss3(Math.min(1, (L - s) / h)); fb *= ss3(Math.min(1, s / h)); } if (!fa && !fb) continue; // never lift the far end off its own node
+      if (e.rng && this.kindAt(e, s)) continue; const q = this.pointOnEdge(e, s, 1);
+      if (fa + fb > 1) { const k = 1 / (fa + fb); fa *= k; fb *= k; }
+      if (fa === 1 || fb === 1) lock[i] = 1; const o = B.y[i]; y[i] = o + (fa ? fa * (this.thruY(e.a, q.x, q.z) - o) : 0) + (fb ? fb * (this.thruY(e.b, q.x, q.z) - o) : 0);
+    }
+    for (const o of ov) if (!lock[o.i] && !o.e.busy) y[o.i] += (this.profY(o.e, o.s) - crown(o.d) - y[o.i]) * o.w;
+    for (let k = 0; k < 2; k++) { let q = y[0]; for (let i = 1; i < n; i++) { const o = y[i]; if (!lock[i] && !(e.rng && this.kindAt(e, i * ds))) y[i] = (q + 2 * o + y[i + 1]) / 4; q = o; } }
+    this.limit(y, lock, n, ds); e.busy = false; e.pr = { n, ds, y }; e.pv = this.demVer; return e.pr;
+  }
+  // smooth curve (Catmull-Rom) through the profile samples; ghosts carry it across the node into the next piece of the same road
+  profY(e, s) {
+    const P = this.prof(e); if (P.g0 === undefined) this.ghosts(e, P); return cr(P, s);
+  }
+  profX(e, s) {
+    if (s >= 0 && s <= e.L) return this.profY(e, s); const a = s < 0 ? 0 : e.L, o = Math.max(-JOIN * 2, Math.min(JOIN * 2, s - a)), k = Math.min(1, e.L / 2), y = this.profY(e, a);
+    return y + (s < 0 ? this.profY(e, k) - y : y - this.profY(e, e.L - k)) / k * o;
+  }
+  ghosts(e, P) {
+    const { y, n, ds } = P, g = (nd, i0, i1) => { const q = this.partner(e, nd); if (!q || q.e.busy) return 2 * y[i0] - y[i1]; const Q = this.prof(q.e), t = Math.min(Q.n * Q.ds, ds) / Q.ds, f = q.dir > 0 ? t : Q.n - t, i = Math.min(Q.n - 1, f | 0); return Q.y[i] + (Q.y[i + 1] - Q.y[i]) * (f - i); };
+    P.g0 = 2 * y[0] - y[1]; P.g1 = 2 * y[n] - y[n - 1]; // straight on, in case a neighbour asks for this road while we ask for it
+    const a = g(e.a, 0, 1), b = g(e.b, n, n - 1); P.g0 = a; P.g1 = b;
+  }
+  // road influence at a point: every graded road near it (nb) and the bridge/tunnel deck (se). m = distance past the road's edge, negative on the road
   _scan(x, z) {
-    const r = this._r || (this._r = {}), lim = SHOULDER + BLEND, cx = Math.floor(x / CELL), cz = Math.floor(z / CELL), E = this.edges;
-    r.be = null; r.bm = lim; r.se = null; r.sm = 0.3;
+    const r = this._r || (this._r = { E: [], M: [], S: [], D: [], L: [], Q: [], P: [] }), lim = SHOULDER + BLEND, cx = Math.floor(x / CELL), cz = Math.floor(z / CELL), E = this.edges;
+    r.be = null; r.bm = lim; r.se = null; r.sm = 0.3; let nb = 0;
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
       const l = this.segHash.get(ckey(cx + i, cz + j)); if (!l) continue;
       for (let k = 0; k < l.length; k += 2) {
         const e = E[l[k]], si = l[k + 1], hw = e.w * 0.5, P1 = e.p[si - 1], P2 = e.p[si];
         const dx = P2[0] - P1[0], dz = P2[1] - P1[1], len2 = dx * dx + dz * dz || 1e-6;
-        let t = ((x - P1[0]) * dx + (z - P1[1]) * dz) / len2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const t0 = ((x - P1[0]) * dx + (z - P1[1]) * dz) / len2, t = t0 < 0 ? 0 : t0 > 1 ? 1 : t0;
         const ex = x - P1[0] - dx * t, ez = z - P1[1] - dz * t, d2 = ex * ex + ez * ez, R = hw + lim; if (d2 >= R * R) continue;
-        const d = Math.sqrt(d2), m = d - hw; if (m >= r.bm && (m >= r.sm || !e.rng)) continue;
-        const s = e.cum[si - 1] + (e.cum[si] - e.cum[si - 1]) * t, kind = e.rng ? this.kindAt(e, s) : 0;
-        if (!kind) { if (m < r.bm) { r.bm = m; r.be = e; r.bs = s; r.bd = d; } }
-        else if (m < r.sm) { r.sm = m; r.se = e; r.ss = s; r.sd = d; }
+        const d = Math.sqrt(d2), m = d - hw; if (m >= r.bm + JOIN && (m >= r.sm || !e.rng)) continue;
+        const sl = e.cum[si] - e.cum[si - 1], s = e.cum[si - 1] + sl * t, kind = e.rng ? this.kindAt(e, s) : 0;
+        if (!kind) { let dup = false; for (let q = 0; q < nb; q++) if (r.P[q] === P1) { dup = true; break; } if (dup) continue; r.P[nb] = P1; // (a piece can sit in several hash cells)
+          // one entry per straight piece: s runs on past its ends, so neighbouring pieces agree on the slope
+          r.E[nb] = e; r.M[nb] = m; r.S[nb] = e.cum[si - 1] + sl * t0; r.D[nb] = Math.abs(dx * (z - P1[1]) - dz * (x - P1[0])) / Math.sqrt(len2); r.L[nb] = Math.min(8, sl) + 0.01; r.Q[nb] = s; nb++;
+          if (m < r.bm) { r.bm = m; r.be = e; r.bs = s; r.bd = d; }
+        } else if (m < r.sm) { r.sm = m; r.se = e; r.ss = s; r.sd = d; }
       }
     }
-    return r;
+    r.nb = nb; return r;
+  }
+  // height of the road surface after a _scan. Where roads overlap they melt into each other, so there is never a step between two of them
+  _roadY(r) {
+    if (r.nb === 1) return this.profX(r.E[0], r.S[0]) - crown(Math.min(r.D[0], r.E[0].w * 0.5));
+    let y = 0, W = 0; for (let q = 0; q < r.nb; q++) {
+      const e = r.E[q], s = r.Q[q]; let m = r.M[q] - r.bm; if (m >= JOIN) continue;
+      if (e !== r.be) { if (e.sa && s < e.Ja) m += JOIN * ss3(1 - s / e.Ja); if (e.sb && e.L - s < e.Jb) m += JOIN * ss3(1 - (e.L - s) / e.Jb); if (m >= JOIN) continue; } // the end of a side road lies under the main road
+      const u = 1 - m / JOIN, w = u * u * (3 - 2 * u) * r.L[q]; W += w; y += w * (this.profX(e, r.S[q]) - crown(Math.min(r.D[q], e.w * 0.5)));
+    }
+    return W ? y / W : this.profY(r.be, r.bs) - crown(Math.min(r.bd, r.be.w * 0.5));
   }
   // terrain surface as rendered: natural ground, flattened/blended into graded roads (bridges excluded)
   hGround(x, z) {
     const raw = this.hRaw(x, z); if (!this.dem || !this.segHash) return raw;
     const r = this._scan(x, z); if (!r.be) return raw;
-    const ry = this.profY(r.be, r.bs) - CAMBER * Math.min(r.bd, r.be.w * 0.5);
-    return raw + (ry - raw) * wgt(r.bm, SHOULDER, BLEND);
+    return raw + (this._roadY(r) - raw) * wgt(r.bm, SHOULDER, BLEND);
   }
   // drivable surface height: terrain, graded roads, bridge decks. Optional yHint picks deck vs ground under a bridge.
   h(x, z, yHint) {
     const D = this.dem; if (!D) return 0;
     const raw = this.hRaw(x, z); if (!this.segHash) return raw;
     const r = this._scan(x, z); let y = raw;
-    if (r.be) { const ry = this.profY(r.be, r.bs) - CAMBER * Math.min(r.bd, r.be.w * 0.5); y = raw + (ry - raw) * wgt(r.bm, SHOULDER, BLEND); }
-    if (r.se) { const sy = this.profY(r.se, r.ss) - CAMBER * Math.min(r.sd, r.se.w * 0.5); if (yHint === undefined || Math.abs(sy - yHint) < Math.abs(y - yHint) + 0.5) y = sy; }
+    if (r.be) y = raw + (this._roadY(r) - raw) * wgt(r.bm, SHOULDER, BLEND);
+    if (r.se) { const sy = this.profY(r.se, r.ss) - crown(Math.min(r.sd, r.se.w * 0.5)); if (yHint === undefined || Math.abs(sy - yHint) < Math.abs(y - yHint) + 0.5) y = sy; }
     return y;
   }
   // graded road surface height at a point on a road (or bridge), null if not on a road
   roadH(x, z) {
     if (!this.dem || !this.segHash) return null; const r = this._scan(x, z);
-    if (r.se) return this.profY(r.se, r.ss) - CAMBER * Math.min(r.sd, r.se.w * 0.5);
-    if (r.be && r.bm <= 0) return this.profY(r.be, r.bs) - CAMBER * Math.min(r.bd, r.be.w * 0.5);
+    if (r.se) return this.profY(r.se, r.ss) - crown(Math.min(r.sd, r.se.w * 0.5));
+    if (r.be && r.bm <= 0) return this._roadY(r);
     return null;
   }
   // ---------- queries ----------
@@ -664,7 +761,7 @@ export class World {
       const r = Math.ceil(loadR / T), tx = Math.floor(cx / T), tz = Math.floor(cz / T);
       for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) {
         const x = tx + i, z = tz + j, k = x + ',' + z;
-        if (!this.tileExists.has(k) || this.tiles.has(k) || this.loading.has(k)) continue;
+        if (!(this.tileExists.has(k) || this.wild(x, z)) || this.tiles.has(k) || this.loading.has(k)) continue;
         const d = Math.hypot((x + .5) * T - cx, (z + .5) * T - cz); if (d < loadR) want.push([d, x, z, k]);
       }
     };
@@ -723,13 +820,25 @@ export class World {
     for (const ei of d.own) for (const [px, pz] of this.edges[ei].p) { if (px < b[0]) b[0] = px; if (pz < b[1]) b[1] = pz; if (px > b[2]) b[2] = px; if (pz > b[3]) b[3] = pz; }
     return b;
   }
+  // squares with no road or house in them (deep woods, ridges) are not in the shipped map: they are made here, inside the mapped area only
+  wild(x, z) { const b = this.meta.bounds, T = this.tileSize; return !!this.dem && (x + 1) * T > b[0] && x * T < b[2] && (z + 1) * T > b[1] && z * T < b[3]; }
+  wildTile(x, z, ph) { // woods wherever the aerial photo is dark enough to be tree crowns; without a photo, woods everywhere
+    const T = this.tileSize, N = 20, t = []; let px = null;
+    if (ph) { const cv = document.createElement('canvas'); cv.width = cv.height = N; const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(ph.img, ph.sx, ph.sy, ph.sw, ph.sw, 0, 0, N, N); px = g.getImageData(0, 0, N, N).data; }
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const q = (j * N + i) * 4, r = k => hash(x * 9176 + z * 5323 + i * 71 + j * 1319 + k * 37); if (px && 0.3 * px[q] + 0.6 * px[q + 1] + 0.1 * px[q + 2] > 104) continue;
+      const u = x * T + (i + r(1)) * T / N, v = z * T + (j + r(2)) * T / N; if (this.inWater(u, v)) continue; t.push([u, v, 13 + r(3) * 10]);
+    }
+    for (let i = t.length - 1; i > 0; i--) { const j = Math.floor(hash(i * 13 + x + z * 3) * (i + 1)); [t[i], t[j]] = [t[j], t[i]]; } // shuffled: phones draw only the first ones
+    return { own: [], b: [], t, wild: true };
+  }
   async loadTile(x, z, k) {
     this.loading.add(k);
     try {
       // tiles are shipped in 3x3 region files; fetch the region once, build only this tile
       const pk = Math.floor(x / this.pack) + '_' + Math.floor(z / this.pack);
-      if (!this.packs.has(pk)) this.packs.set(pk, this.livePacks ? Promise.resolve(this.livePacks.get(pk) || {}) : fetch(`data/tiles/${pk}.json`, { cache: 'no-cache' }).then(r => r.json()));
-      const d = (await this.packs.get(pk))[k]; if (d) { d.x = x; d.z = z; } const [ph] = await Promise.all([this.photoOf(x, z), this.ensureDem((x + .5) * this.tileSize, (z + .5) * this.tileSize)]); if (d && ph) d.ph = ph; if (this.aer && this.aer.live) this.aer.want(x, z);
+      if (!this.packs.has(pk)) this.packs.set(pk, this.livePacks ? Promise.resolve(this.livePacks.get(pk) || {}) : fetch(`data/tiles/${pk}.json`, { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).catch(() => ({})));
+      let d = (await this.packs.get(pk))[k]; const [ph] = await Promise.all([this.photoOf(x, z), this.ensureDem((x + .5) * this.tileSize, (z + .5) * this.tileSize)]); if (!d) d = this.wildTile(x, z, ph); d.x = x; d.z = z; if (ph) d.ph = ph; if (this.aer && this.aer.live) this.aer.want(x, z);
       if (!this.loading.has(k) || !d) { this.loading.delete(k); return; }
       const bb = this.tileBox(x, z, d), sig = this.sigBox(bb[0] - 30, bb[1] - 30, bb[2] + 30, bb[3] + 30);
       const t = this.timedBuild(d); t.x = x; t.z = z; t.d = d; t.bb = bb; t.sig = sig; this.tiles.set(k, t); this.root.add(t.group); this.treeLod(t);
@@ -741,7 +850,7 @@ export class World {
   // nearer tiles get rounder, fuller trees
   treeLod(t) {
     const T = this.tileSize, [px, pz] = this.car || [0, 0], d = Math.hypot(Math.max(t.x * T - px, 0, px - (t.x + 1) * T), Math.max(t.z * T - pz, 0, pz - (t.z + 1) * T));
-    const l = this.touch ? (d < 20 ? 1 : 2) : d < 20 ? 0 : d < 220 ? 1 : 2; for (const m of t.trees || []) { const g = this.treeG[m.userData.kind][l]; if (m.geometry !== g) m.geometry = g; }
+    const l = GFX.isSimple() ? (d < 20 ? 1 : 2) : this.touch ? (d < 90 ? 1 : 2) : d < 20 ? 0 : d < 220 ? 1 : 2; for (const m of t.trees || []) { const g = this.treeG[m.userData.kind][l]; if (m.geometry !== g) m.geometry = g; }
   }
   timedBuild(d) { const t0 = performance.now(), t = this.buildTile(d), dt = performance.now() - t0, P = this.perf; P.tiles++; P.tileMs = P.tileMs * 0.9 + dt * 0.1; P.tileMax = Math.max(P.tileMax, dt); return t; }
   rebuildTile(k) {
@@ -796,13 +905,44 @@ export class World {
   }
   openRanges(e) { if (!e.rng) return [[0, e.L]]; const o = []; let s = 0; for (const r of e.rng) { if (r.s0 > s + 0.5) o.push([s, r.s0]); s = Math.max(s, r.s1); } if (e.L > s + 0.5) o.push([s, e.L]); return o; }
 
+  // ---------- joins: one paved patch with rounded corners where 3+ roads meet ----------
+  // arms in turning order, each with t = where its own strip of road starts, and which painted lines run on through
+  joinOf(n) {
+    if (!this.joins) this.joins = new Map(); let J = this.joins.get(n); if (J !== undefined) return J; J = null; const L = this.adj[n];
+    if (L.length >= 3 && !L.some(a => this.edges[a.e].a === this.edges[a.e].b)) {
+      const o = this.nodes[n], T = this.thru[n], isNear = (a, e) => e.L < 26 && !!T && (T[0].e === e || T[1].e === e) && this.adj[a.dir > 0 ? e.b : e.a].length >= 3, A = L.map(a => { const e = this.edges[a.e], p = this.pointOnEdge(e, Math.min(7, e.L * 0.6), a.dir), dx = p.x - o[0], dz = p.z - o[1], l = Math.hypot(dx, dz) || 1; return { e, dir: a.dir, dx: dx / l, dz: dz / l, an: Math.atan2(dz, dx), hw: this.hwAt(e, a.dir > 0 ? 0 : e.L), r: RANK[e.c] ?? 2, near: isNear(a, e), max: Math.min(30, e.L * (isNear(a, e) ? 0.95 : 0.45)), t: 0.6, thru: !!T && (T[0].e === e || T[1].e === e) }; }).sort((a, b) => a.an - b.an);
+      const K = A.length; for (let i = 0; i < K; i++) {
+        const a = A[i], b = A[(i + 1) % K]; let th = b.an - a.an; if (th <= 0) th += 6.28319; a.th = th;
+        if (th > 2.75) { a.s1 = Math.min(a.max, 2.5); b.s0 = Math.min(b.max, 2.5); a.str = true; }
+        else {
+          const sn = Math.sin(th), c = Math.cos(th), lo = Math.min(a.r, b.r), R = lo <= 1 ? 3.2 : lo === 2 ? 5.5 : 8, tan = Math.tan(th / 2), ia = Math.max(0, (b.hw + a.hw * c) / sn), ib = Math.max(0, (a.hw + b.hw * c) / sn), k = Math.max(0.2, Math.min(R / tan, a.max - ia, b.max - ib, 14));
+          a.s1 = Math.min(a.max, ia + k); b.s0 = Math.min(b.max, ib + k); a.str = false;
+        }
+      }
+      const top = Math.max(...A.filter(a => !a.thru).map(a => a.r)), main = A.find(a => a.thru);
+      for (const a of A) { a.t = Math.max(0.6, a.s0, a.s1); if (a.near && a.e.L < 2 * a.t + 8) { a.t = a.e.L * 0.95; a.join = true; } } // two joins close together share one paved area
+      // paint: the main road's centre line runs on past driveways and smaller roads, its edge line on any side nobody joins from
+      for (let i = 0; i < K; i++) { const a = A[i], nx = A[(i + 1) % K], pv = A[(i + K - 1) % K]; a.mid = a.thru && top < main.r; a.line1 = a.thru && nx.thru; a.line0 = a.thru && pv.thru; a.stop = !a.thru && a.r >= 2 && (!main || main.r >= 2); }
+      if (T) A.main = main; J = A;
+    }
+    this.joins.set(n, J); return J;
+  }
+  // pavement colour: each piece has its own from the photo, easing into its neighbours' over the last 30 m
+  toneOf(e) { const c = this._tc || (this._tc = new THREE.Color()); c.setHex(roadTone(e) || ROAD_COLOR[e.c] || 0x4a4d52); return [c.r, c.g, c.b]; }
+  nodeTone(n) { const T = this.thru[n] ? this.thru[n].map(a => a.e) : this.adj[n].map(a => this.edges[a.e]), o = [0, 0, 0]; for (const e of T) { const c = this.toneOf(e); for (let i = 0; i < 3; i++) o[i] += c[i] / T.length; } return o; }
+  toneAt(e, s) {
+    const c = this.toneOf(e), R = Math.min(30, e.L / 2); const mix = (n, d) => { if (d >= R) return; const t = this.nodeTone(n), f = ss3(1 - d / R); for (let i = 0; i < 3; i++) c[i] += (t[i] - c[i]) * f; };
+    mix(e.a, s); mix(e.b, e.L - s); return c;
+  }
+  armAt(e, atA) { const J = this.joinOf(atA ? e.a : e.b); return J && J.find(a => a.e === e && (a.dir > 0) === atA) || null; }
+
   buildTile(d) {
     const group = new THREE.Group();
     // roads: heights come from each edge's graded profile (level across, tiny camber), not from the raw ground
     const P = [], C = [], A = [], col = new THREE.Color(), LIFT = 0.25;
     const H = (x, z) => this.h(x, z) + LIFT;
-    const tri = (a, b, c, y, color) => { P.push(a[0], H(a[0], a[1]) + y, a[1], b[0], H(b[0], b[1]) + y, b[1], c[0], H(c[0], c[1]) + y, c[1]); col.setHex(color); for (let i = 0; i < 3; i++) { C.push(col.r, col.g, col.b); A.push(0, 0); } };
-    const tri3 = (a, b, c, color, la = 0, lb = 0, lc = 0, hw = 0) => { P.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]); col.setHex(color); for (let i = 0; i < 3; i++) C.push(col.r, col.g, col.b); A.push(la, hw, lb, hw, lc, hw); };
+    const tri = (a, b, c, y, color) => { P.push(a[0], H(a[0], a[1]) + y, a[1], b[0], H(b[0], b[1]) + y, b[1], c[0], H(c[0], c[1]) + y, c[1]); col.setHex(color); for (let i = 0; i < 3; i++) { C.push(col.r, col.g, col.b); A.push(0, 0, 1); } };
+    const tri3 = (a, b, c, color, la = 0, lb = 0, lc = 0, hw = 0) => { P.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]); if (a.col) C.push(...a.col, ...b.col, ...c.col); else { col.setHex(color); for (let i = 0; i < 3; i++) C.push(col.r, col.g, col.b); } A.push(la, hw, a.f ?? 1, lb, hw, b.f ?? 1, lc, hw, c.f ?? 1); };
     const dens = pts => { const o = [pts[0]]; for (let i = 1; i < pts.length; i++) { const [x1, z1] = pts[i - 1], [x2, z2] = pts[i], n = Math.ceil(Math.hypot(x2 - x1, z2 - z1) / 6); for (let k = 1; k <= n; k++) o.push([x1 + (x2 - x1) * k / n, z1 + (z2 - z1) * k / n]); } return o; };
     const ribbon = (pts0, off, width, y, color) => { // free polyline draped on the surface (driveways)
       const pts = dens(pts0), L = [], R = [];
@@ -819,26 +959,56 @@ export class World {
       const lo0 = off - width / 2, hi0 = off + width / 2, lo = lo0, hi = hi0, sf = width === e.w ? hw : 0, cl = Math.min(Math.abs(lo), hw), ch = Math.min(Math.abs(hi), hw);
       const L = [], R = [];
       for (const p of pts) {
-        const yc = this.profY(e, p.s) + LIFT + y, dw = this.hwAt(e, p.s) - hw, side = Math.abs(off) > 0.3 * hw ? Math.sign(off) : 0, lo = lo0 + (sf ? -dw : dw * side), hi = hi0 + (sf ? dw : dw * side);
-        L.push([p.x + p.nx * lo * p.k, yc - CAMBER * cl, p.z + p.nz * lo * p.k]); R.push([p.x + p.nx * hi * p.k, yc - CAMBER * ch, p.z + p.nz * hi * p.k]);
+        const own = e.rng && this.kindAt(e, p.s) ? this.profY(e, p.s) + LIFT + y : null, dw = this.hwAt(e, p.s) - hw, side = Math.abs(off) > 0.3 * hw ? Math.sign(off) : 0, lo = lo0 + (sf ? -dw : dw * side), hi = hi0 + (sf ? dw : dw * side);
+        const lx = p.x + p.nx * lo * p.k, lz = p.z + p.nz * lo * p.k, rx = p.x + p.nx * hi * p.k, rz = p.z + p.nz * hi * p.k;
+        L.push([lx, own === null ? H(lx, lz) + y : own - crown(cl), lz]); R.push([rx, own === null ? H(rx, rz) + y : own - crown(ch), rz]); if (sf) { const l = L[L.length - 1], q = R[R.length - 1]; l.col = q.col = this.toneAt(e, p.s); l.f = q.f = Math.min(e.fa ? Math.min(1, (p.s - sA) / 9) : 1, e.fb ? Math.min(1, (sB - p.s) / 9) : 1); }
       }
       for (let i = 1; i < pts.length; i++) { tri3(L[i - 1], R[i - 1], R[i], color, lo, hi, hi, sf); tri3(L[i - 1], R[i], L[i], color, lo, hi, lo, sf); }
     };
     const cap = (e, s, y, color) => { // round end at a node, on the node's (shared) height
-      const n = 18, p = this.ptAt(e, s), r = this.hwAt(e, s), yc = this.profY(e, s) + LIFT + y, c = [p.x, yc, p.z];
-      for (let i = 0; i < n; i++) { const a1 = i / n * Math.PI * 2, a2 = (i + 1) / n * Math.PI * 2; tri3(c, [p.x + Math.cos(a2) * r, yc - CAMBER * r, p.z + Math.sin(a2) * r], [p.x + Math.cos(a1) * r, yc - CAMBER * r, p.z + Math.sin(a1) * r], color, r * .25, r * .8, r * .8, r); }
+      const n = 18, p = this.ptAt(e, s), r = this.hwAt(e, s), o = this.ptAt(e, s < 1 ? Math.min(3, e.L) : Math.max(0, e.L - 3)), l = Math.hypot(p.x - o.x, p.z - o.z) || 1, q = this.roadQuery(p.x + (p.x - o.x) / l * 1.5, p.z + (p.z - o.z) / l * 1.5, 14);
+      if (q && q.e !== e && q.d < q.e.w / 2) return; // it runs into another road: no round end on top of that road
+      const tc = this.toneAt(e, s), yc = this.profY(e, s) + LIFT + y, c = [p.x, yc, p.z]; c.col = tc;
+      for (let i = 0; i < n; i++) { const pt = k => { const t = k / n * Math.PI * 2, v = [p.x + Math.cos(t) * r, yc - CAMBER * r, p.z + Math.sin(t) * r]; v.col = tc; return v; }; tri3(c, pt(i + 1), pt(i), color, r * .25, r * .8, r * .8, r); }
+    };
+    const patch = (n, J) => { // fan from the node through one inner ring to the kerb line
+      const o = this.nodes[n], K = J.length, rim = [], at = (a, s) => this.ptAt(a.e, a.dir > 0 ? s : a.e.L - s), cy = Math.max(...J.map(a => ROAD_Y[a.e.c] || 0.06)), cc = this.nodeTone(n);
+      const side = (a, s, sd) => { const p = at(a, s), w = this.hwAt(a.e, p.s) * sd * a.dir; return [p.x + p.nx * w, p.z + p.nz * w]; }; // sd 1 = towards the next arm
+      const put = (p, a, k) => rim.push({ x: p[0], z: p[1], y: a.y, c: a.col, k });
+      for (const a of J) { a.y = ROAD_Y[a.e.c] || 0.06; a.col = this.toneAt(a.e, a.dir > 0 ? a.t : a.e.L - a.t); }
+      for (let i = 0; i < K; i++) {
+        const a = J[i], b = J[(i + 1) % K], m0 = side(a, a.t, -1), m1 = side(a, a.t, 1);
+        for (const u of [0, 0.12, 0.5, 0.88]) put([m0[0] + (m1[0] - m0[0]) * u, m0[1] + (m1[1] - m0[1]) * u], a, u || a.join ? 0 : 1); put(m1, a, a.join ? 0 : 1);
+        for (let s = a.t - 2; s > a.s1 + 0.5; s -= 2) put(side(a, s, 1), a, 1);
+        const p = side(a, a.s1, 1), q = side(b, b.s0, -1); let c = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+        if (!a.str) { const p2 = side(a, Math.max(0, a.s1 - 1), 1), q2 = side(b, Math.max(0, b.s0 - 1), -1), ux = p2[0] - p[0], uz = p2[1] - p[1], vx = q2[0] - q[0], vz = q2[1] - q[1], D = ux * vz - uz * vx; if (Math.abs(D) > 0.05) { const t = ((q[0] - p[0]) * vz - (q[1] - p[1]) * vx) / D, r = ((q[0] - p[0]) * uz - (q[1] - p[1]) * ux) / D; if (t > 0 && r > 0 && t < 40 && r < 40) c = [p[0] + ux * t, p[1] + uz * t]; } }
+        const N = a.str ? 3 : 7; for (let k = 0; k <= N; k++) { const t = k / N, u = 1 - t; put([u * u * p[0] + 2 * u * t * c[0] + t * t * q[0], u * u * p[1] + 2 * u * t * c[1] + t * t * q[1]], t < 0.5 ? a : b, 1); }
+        for (let s = b.s0 + 2; s < b.t - 0.5; s += 2) put(side(b, s, -1), b, 1);
+      }
+      const V = (r, f) => { const x = o[0] + (r.x - o[0]) * f, z = o[1] + (r.z - o[1]) * f; return { p: [x, H(x, z) + cy + (r.y - cy) * f, z], c: [0, 1, 2].map(i => cc[i] + (r.c[i] - cc[i]) * f), k: f < 1 ? 0 : r.k }; };
+      for (const v of rim) if (v.k) { const q = this.roadQuery(v.x, v.z, 14); if (q && q.d < q.e.w / 2 - 0.35) v.k = 0; } // no kerb dirt where another road carries on
+      const M = V(rim[0], 0), I = rim.map(r => V(r, 0.62)), O = rim.map(r => V(r, 1)), add = (...t) => { const [a, b, c] = t, cr = (b.p[2] - a.p[2]) * (c.p[0] - a.p[0]) - (b.p[0] - a.p[0]) * (c.p[2] - a.p[2]); if (Math.abs(cr) < 1e-4) return; for (const v of cr > 0 ? [a, b, c] : [a, c, b]) { P.push(...v.p); C.push(...v.c); A.push(v.k, -1, 0); } };
+      for (let i = 0; i < rim.length; i++) { const j = (i + 1) % rim.length; add(M, I[i], I[j]); add(I[i], O[i], O[j]); add(I[i], O[j], I[j]); }
+      for (const a of J) { const u = [0, 0.12, 0.5, 0.88, 1], row = (s, lo) => { const l = side(a, s, -1), q = side(a, s, 1); return u.map((t, i) => { const v = V({ x: l[0] + (q[0] - l[0]) * t, z: l[1] + (q[1] - l[1]) * t, y: a.y, c: a.col, k: i % 4 || a.join ? 0 : 1 }, 1); v.p[1] -= lo; return v; }); }, r0 = row(a.t, 0), r1 = row(Math.min(a.t + 0.7, a.e.L * 0.55), 0.015); for (let i = 0; i < 4; i++) { add(r0[i], r1[i], r1[i + 1]); add(r0[i], r1[i + 1], r0[i + 1]); } } // a lip that runs under the road's end, so no light shows through the seam
+      for (const a of J) if (a.stop && a.t + 1.4 < a.e.L * 0.5) { const s0 = a.t + 0.5, m = d => a.dir > 0 ? d : a.e.L - d, w = this.hwAt(a.e, m(s0)) - 0.5; ribbonE(a.e, -a.dir * w / 2, w - 0.3, a.y + 0.045, 0xdedede, Math.min(m(s0), m(s0 + 0.45)), Math.max(m(s0), m(s0 + 0.45))); }
     };
     for (const ei of d.own) {
       const e = this.edges[ei], y = ROAD_Y[e.c] || 0.06, color = roadTone(e) || ROAD_COLOR[e.c] || 0x4a4d52;
-      ribbonE(e, 0, e.w, y, color);
-      cap(e, 0, y - 0.004, color); cap(e, e.L, y - 0.004, color);
+      const ja = this.armAt(e, true), jb = this.armAt(e, false), ta = ja ? ja.t : 0, tb = jb ? e.L - jb.t : e.L, HY = 0.045;
+      if (tb > ta + 0.3) {
+      e.fa = !!ja; e.fb = !!jb; // wheel tracks fade out towards a join
+      ribbonE(e, 0, e.w, y, color, ta, tb); }
+      if (!ja) cap(e, 0, y - 0.004, color); if (!jb) cap(e, e.L, y - 0.004, color);
+      const c0 = !ja || ja.mid ? 0 : ta + 0.7, c1 = !jb || jb.mid ? e.L : tb - 0.7;
       if (['trunk', 'primary', 'secondary', 'tertiary', 'motorway'].includes(e.c) && e.L > 12) {
-        ribbonE(e, 0.18, 0.14, y + 0.02, 0xf2c230); ribbonE(e, -0.18, 0.14, y + 0.02, 0xf2c230); // double yellow center line
-        ribbonE(e, e.w / 2 - 0.45, 0.15, y + 0.02, 0xdedede); ribbonE(e, -(e.w / 2 - 0.45), 0.15, y + 0.02, 0xdedede);
-        if (!d.g) for (const [a, b] of this.openRanges(e)) { ribbonE(e, e.w / 2 + 1.1, 1.8, 0.025, 0xb9b5ab, a, b); ribbonE(e, -(e.w / 2 + 1.1), 1.8, 0.025, 0xb9b5ab, a, b); } // sidewalks (not on bridges)
+        if (c1 > c0 + 1) for (const o of [0.18, -0.18]) ribbonE(e, o, 0.14, y + HY, 0xf2c230, c0, c1); // double yellow center line
+        // white edge lines, open where a side road joins. The +normal side is side 1 looking along the arm at the a end, side 0 at the b end
+        for (const sd of [1, -1]) { const p0 = !ja || (sd > 0 ? ja.line1 : ja.line0) ? 0 : ta, p1 = !jb || (sd > 0 ? jb.line0 : jb.line1) ? e.L : tb; if (p1 > p0 + 1) ribbonE(e, sd * (e.w / 2 - 0.45), 0.15, y + HY, 0xdedede, p0, p1); }
+        if (!d.g) for (const [a, b] of this.openRanges(e)) { const u = Math.max(a, ta), v = Math.min(b, tb); if (v > u + 1) for (const sd of [1, -1]) ribbonE(e, sd * (e.w / 2 + 1.1), 1.8, 0.025, 0xb9b5ab, u, v); } // sidewalks (not on bridges)
       } else if (e.c !== 'service' && e.c !== 'track' && e.L > 12) {
-        for (let q = 4; q + 3 < e.L - 4; q += 12) ribbonE(e, 0, 0.12, y + 0.02, 0xe0b830, q, q + 3); // dashed yellow centre line (US: 3 m dash, 9 m gap) gives a sense of speed
+        for (let q = c0 + 3; q + 3 < c1 - 1; q += 12) ribbonE(e, 0, 0.12, y + HY, 0xe0b830, q, q + 3); // dashed yellow centre line (US: 3 m dash, 9 m gap) gives a sense of speed
       }
+      for (const [nd, atA] of [[e.a, true], [e.b, false]]) { const J = this.joinOf(nd); if (J && this.adj[nd].reduce((m, a) => Math.min(m, a.e), Infinity) === ei) patch(nd, J); }
     }
     // buildings
     const B = new MeshBuf(), buildings = [], bushes = [], btri = (a, b, c, color) => B.tri(a, b, c, color), box = (x, z, w, dd, y0, y1, color, ang) => B.box(x, z, w, dd, y0, y1, color, ang);
@@ -854,7 +1024,7 @@ export class World {
       // lidar-measured buildings: b.ez = eave elevation (m, same datum as the ground), b.rv = roof rise above the eave at each corner, b.rf = roof facets
       const LID = b.ez !== undefined && b.ez > G + 1.5, wallH = LID ? b.ez - G : isHouse ? Math.max(b.c === 'shed' ? 2.1 : 2.6, h * 0.62) : h, top = G + wallH;
       rc.setHex(isHouse || b.rf ? HOUSE_ROOFS[Math.floor(hash(Math.round(cx * 3 - cz)) * HOUSE_ROOFS.length)] : sp ? 0xd8d8d6 : 0x6f7073);
-      if (b.rc >= 0) rc.setHex(b.rc); // real roof colour from the aerial photo
+      if (b.rc >= 0) rc.setHex(GFX.paveTone(b.rc, 62)); // real roof colour from the aerial photo
       const q = isHouse || !sp ? this.roadQuery(cx, cz, 60) : this.roadQuery(cx, cz, 90);
       const ridge = addBuilding(B, { b: LID ? b : { ...b, rf: null, ez: undefined }, G, gh, gmin, wallH, top, rv: LID && b.rv ? b.rv : null, wc, rc, sp, isHouse, q, rand });
       if (isHouse && b.c !== 'shed') {
@@ -931,34 +1101,58 @@ export class World {
       const g0 = this.h(x, z); B.tube(x, z, 0.045, 0.045, g0 - 0.3, g0 + 3.15, C_LAMP, 6);
       arms.slice(0, 2).forEach((a, i) => { const m = this.streetSign(a.e.n); m.position.set(x, g0 + 2.95 - i * 0.36, z); m.rotation.y = Math.atan2(-a.dz, a.dx); group.add(m); });
     }
+    const TX = (d.x || 0) * this.tileSize, TZ = (d.z || 0) * this.tileSize, inT = (x, z) => x >= TX && z >= TZ && x < TX + this.tileSize && z < TZ + this.tileSize;
+    for (const sp of this.specials) if (sp.st !== undefined && inT(sp.x, sp.z)) { // roadside farm stand: counter, crates, striped roof, sign
+      const a = sp.st, fx = Math.sin(a), fz = Math.cos(a), rx = fz, rz = -fx, g0 = Math.min(this.h(sp.x, sp.z), this.h(sp.x + fx * 1.5, sp.z + fz * 1.5)), W = new THREE.Color(0x9a7348), pt = (r, f) => [sp.x + rx * r + fx * f, sp.z + rz * r + fz * f];
+      box(sp.x, sp.z, 4, 2, g0 - 0.6, g0 + 0.12, W, a); { const c = pt(0, 0.7); box(c[0], c[1], 3.6, 0.6, g0, g0 + 0.95, W, a); }
+      for (const r of [-1.85, 1.85]) for (const f of [-0.85, 0.9]) { const c = pt(r, f); B.tube(c[0], c[1], 0.06, 0.06, g0, g0 + 2.4, C_POLE, 6); }
+      for (let i = 0; i < 8; i++) { const c = pt(-1.93 + i * 0.55, 0.1); box(c[0], c[1], 0.55, 2.9, g0 + 2.4, g0 + 2.5, new THREE.Color(i % 2 ? 0xf4f1e6 : 0x3f9142), a); }
+      [0xd9542b, 0xc22f2f, 0x7fae3a, 0xe0b040, 0xd9542b].forEach((h, i) => { const c = pt(-1.4 + i * 0.7, 0.7); box(c[0], c[1], 0.55, 0.45, g0 + 0.95, g0 + 1.14, new THREE.Color(h), a); });
+      const sign = this.makeSign(sp); sign.position.set(sp.x, g0 + 5, sp.z); sign.scale.set(8, 3, 1); group.add(sign);
+    }
+    // trails: brown signposts where a named one meets a road; steel rails and ties where the track is still there
+    for (const h of this.trails.heads(this)) if (inT(h.x, h.z)) {
+      const g0 = this.h(h.x, h.z), m = this.streetSign(h.n, '#5b3a1e', '#ffe9a8'); B.tube(h.x, h.z, 0.07, 0.07, g0 - 0.3, g0 + 1.75, C_POLE, 6);
+      m.position.set(h.x + Math.sin(h.ang) * 0.1, g0 + 1.5, h.z + Math.cos(h.ang) * 0.1); m.rotation.y = h.ang; group.add(m);
+    }
+    const RAIL = new THREE.Color(0x8a6f5c), TIE = new THREE.Color(0x4a3b2e);
+    for (const t of this.trails.inBox(TX, TZ, TX + this.tileSize, TZ + this.tileSize)) if (t.k === 'track') for (let i = 1; i < t.p.length; i++) {
+      const [x1, z1] = t.p[i - 1], [x2, z2] = t.p[i], L = Math.hypot(x2 - x1, z2 - z1), a = Math.atan2(x2 - x1, z2 - z1), nx = Math.cos(a), nz = -Math.sin(a), n = Math.max(1, Math.round(L / 4));
+      for (let j = 0; j < n; j++) {
+        const at = u => [x1 + (x2 - x1) * u, z1 + (z2 - z1) * u], A0 = at(j / n), B0 = at((j + 1) / n), mx = (A0[0] + B0[0]) / 2, mz = (A0[1] + B0[1]) / 2; if (!inT(mx, mz)) continue; const q = this.roadQuery(mx, mz, 12); if (q && q.d < q.e.w / 2 + 1.5) continue;
+        const y = this.h(mx, mz); for (const s of [-0.72, 0.72]) box(mx + nx * s, mz + nz * s, 0.08, L / n, y, y + 0.17, RAIL, a);
+        const m = Math.max(1, Math.round(L / n / (this.touch ? 1.6 : 0.8))); for (let k = 0; k < m; k++) { const u = (j + (k + 0.5) / m) / n, [x, z] = at(u); box(x, z, 2.4, 0.22, this.h(x, z) - 0.05, this.h(x, z) + 0.06, TIE, a); }
+      }
+    }
     if (P.length) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
-      g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); g.setAttribute('aL', new THREE.Float32BufferAttribute(A, 2));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); g.setAttribute('aL', new THREE.Float32BufferAttribute(A, 3));
       const U = new Float32Array(P.length / 3 * 2); for (let i = 0, j = 0; i < P.length; i += 3, j += 2) { U[j] = P[i] * 0.22; U[j + 1] = P[i + 2] * 0.22; }
       g.setAttribute('uv', new THREE.BufferAttribute(U, 2)); g.computeVertexNormals();
       const rm = new THREE.Mesh(g, this.roadMat); rm.receiveShadow = this.shadows; rm.renderOrder = 2; group.add(rm);
     }
     const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), v3 = new THREE.Vector3(), s3 = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), tint = new THREE.Color(), trees = [];
-    const inst = (geo, N, fill, kind) => { const im = new THREE.InstancedMesh(geo, this.treeMat, N); im.userData.shared = true; for (let i = 0; i < N; i++) { fill(i); m4.compose(v3, q4, s3); im.setMatrixAt(i, m4); im.setColorAt(i, tint); } im.castShadow = this.shadows; im.receiveShadow = false; if (kind) { im.userData.kind = kind; trees.push(im); } group.add(im); };
+    const inst = (geo, N, fill, kind) => { const im = new THREE.InstancedMesh(geo, this.treeMat, N); im.userData.shared = true; for (let i = 0; i < N; i++) { fill(i); m4.compose(v3, q4, s3); im.setMatrixAt(i, m4); im.setColorAt(i, tint); } im.castShadow = this.shadows; im.receiveShadow = false; if (this.shadows) GFX.lightShadow(im); if (kind) { im.userData.kind = kind; trees.push(im); } group.add(im); };
     if (bushes.length) inst(this.treeG.bush, bushes.length, i => { const [x, z, r] = bushes[i]; v3.set(x, this.h(x, z) - 0.05, z); s3.set(r, r, r); q4.setFromAxisAngle(up, x); tint.setHSL(0.27 + 0.05 * hash(i + Math.round(x)), 0.42, 0.17); });
     if (B.P.length) { const bm = B.mesh(this.bldMat); bm.castShadow = bm.receiveShadow = this.shadows; group.add(bm); }
     // trees: real positions and heights from the lidar canopy; some groves are mostly evergreen
     const tr = this.treesOf(d, d.x || 0, d.z || 0), sets = { oak: [], pine: [] }, nTree = Math.min(tr.length / 3, this.touch ? 170 : 420);
-    for (let i = 0; i < nTree; i++) { const x = tr[i * 3], z = tr[i * 3 + 1], grove = hash(Math.floor(x / 55) * 71 + Math.floor(z / 55) * 137); sets[hash(Math.round(x * 5 + z * 9)) < (grove < 0.22 ? 0.75 : 0.08) ? 'pine' : 'oak'].push(i); }
+    for (let i = 0; i < nTree; i++) { const x = tr[i * 3], z = tr[i * 3 + 1]; { const q = this.trails.at(x, z); if (q && q.d < (q.t.k === 'hike' ? 0.4 : 1)) continue; } const grove = hash(Math.floor(x / 55) * 71 + Math.floor(z / 55) * 137); sets[hash(Math.round(x * 5 + z * 9)) < (grove < 0.22 ? 0.75 : 0.08) ? 'pine' : 'oak'].push(i); }
     for (const kind of ['oak', 'pine']) if (sets[kind].length) inst(this.treeG[kind][2], sets[kind].length, k => {
-      const i = sets[kind][k] * 3, x = tr[i], z = tr[i + 1], h = tr[i + 2], r = hash(Math.round(x * 3 + z * 7)), w = Math.min(h * (1.05 + r * 0.5), 9 + h * 0.55); v3.set(x, this.h(x, z) - 0.25, z); s3.set(w, h, w); q4.setFromAxisAngle(up, r * 6.28);
+      const i = sets[kind][k] * 3, x = tr[i], z = tr[i + 1], h = tr[i + 2], r = hash(Math.round(x * 3 + z * 7)), w = Math.min(h * (1.05 + r * 0.5), 9 + h * 0.55); let wd = w; if (kind === 'pine') { const q = this.roadQuery(x, z, 6); if (q) wd = Math.min(w, Math.max(h * 0.45, (q.d - q.e.w / 2 + 0.6) / 0.21)); } // evergreens keep their low branches off the road
+      v3.set(x, this.h(x, z) - 0.25, z); s3.set(wd, h, wd); q4.setFromAxisAngle(up, r * 6.28);
       if (kind === 'pine') tint.setHSL(0.36 + 0.04 * r, 0.34, 0.13 + 0.05 * r); else { const r2 = hash(Math.round(x * 11 - z * 5)); tint.setHSL(0.215 + 0.085 * r2, 0.45 + 0.12 * r, 0.155 + 0.075 * r); }
       const v = d.tc ? TC64.indexOf(d.tc[sets[kind][k]]) : -1; if (v >= 0) { const G = (0.165 + 0.05 * (v >> 4)) * (0.88 + 0.24 * r) * (kind === 'pine' ? 0.72 : 1); tint.setRGB(G * (0.52 + 0.1 * (v >> 2 & 3)), G, G * (kind === 'pine' ? 0.42 : 0.2 + 0.08 * (v & 3))); } // this crown's own green
     }, kind);
     return { group, buildings, trees };
   }
 
-  streetSign(name) {
-    const key = 'st|' + name; let m = this.signCache.get(key);
+  streetSign(name, bg = null, fg = '#fff') {
+    const key = 'st|' + (bg || '') + name; let m = this.signCache.get(key);
     if (!m) {
       const cv = document.createElement('canvas'), g = cv.getContext('2d'); g.font = '700 40px Arial'; const w = Math.min(500, Math.ceil(g.measureText(name).width) + 36); cv.width = w; cv.height = 60;
-      g.fillStyle = '#0b5a34'; g.fillRect(0, 0, w, 60); g.strokeStyle = '#fff'; g.lineWidth = 3; g.strokeRect(4, 4, w - 8, 52); g.fillStyle = '#fff'; g.font = '700 40px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(name, w / 2, 32, w - 24);
+      g.fillStyle = bg || '#0b5a34'; g.fillRect(0, 0, w, 60); g.strokeStyle = fg; g.lineWidth = 3; g.strokeRect(4, 4, w - 8, 52); g.fillStyle = fg; g.font = '700 40px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(name, w / 2, 32, w - 24);
       const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; m = { mat: new THREE.MeshLambertMaterial({ map: t }), w: w / 60 * 0.32 }; this.signCache.set(key, m);
     }
     const G = this.blade || (this.blade = new THREE.PlaneGeometry(1, 1)), o = new THREE.Group();

@@ -5,6 +5,7 @@
 
 // Colours, woods, lawns and pools: USDA NAIP aerial photos (USGS National Map), read by aerial.js while you drive.
 
+import { trailsFromOSM } from './trails.js';
 import { sampleGrid } from './dem1m.js';
 import { LiveAerial } from './aerial-live.js';
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
@@ -17,7 +18,8 @@ const PARODY = { 'CVS': 'CSV', 'Shell': 'Shelf', 'Citgo': 'Citgoo', 'Valero': 'V
   "Dunkin": "Dunkin' Donuts... Not", 'Subway': 'Subwhey', 'Walgreens': 'Wallgreenz', 'Rite Aid': 'Wrong Aid', 'Stop & Shop': 'Stop & Plop', "Shaw's": 'Shaw-Nuff',
   'Starbucks': 'Starbux', 'Wawa': 'Wawa-Wee', 'Sunoco': 'Sunocold', 'Mobil': 'Mo-Bile', 'Exxon': 'Ex-Ex-On', 'Chevron': 'Chev-Wrong', 'Speedway': 'Speedy-Wee',
   '7-Eleven': '7-Uh-Oh', 'Circle K': 'Circle Kaboom', 'Burger King': 'Burger Thing', "Wendy's": "Windy's", 'Taco Bell': 'Taco Smell', 'Sheetz': 'Sheetzz', 'Target': 'Targé' };
-const GENERIC = { gas: 'Gas Station', store: 'Corner Store', food: 'Diner', csv: 'CSV' };
+const GENERIC = { gas: 'Gas Station', store: 'Corner Store', food: 'Diner', csv: 'CSV', auto: 'Auto Repair', hard: 'Hardware Store', bike: 'Wheelie Good Bikes', wash: 'Super Shine-ish Wash', fun: 'Gutterball Lanes', public: 'Public Library', bargain: 'Bargain Barn', farm: 'Farm Shop' };
+const SHOPS = { car_repair: 'auto', car_parts: 'auto', tyres: 'auto', hardware: 'hard', doityourself: 'hard', bicycle: 'bike', charity: 'bargain', second_hand: 'bargain', variety_store: 'bargain', farm: 'farm', library: 'public', car_wash: 'wash' };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function getJSON(url, opt) { const r = await fetch(url, opt); if (!r.ok) throw new Error(`${r.status} from ${new URL(url).host}`); return r.json(); }
@@ -52,9 +54,13 @@ async function overpass(b, say) {
 way["highway"~"^(${hw})$"](${bb});
 way["building"](${bb});
 way["natural"="water"](${bb});relation["natural"="water"](${bb});way["waterway"="riverbank"](${bb});way["landuse"="reservoir"](${bb});
-nwr["amenity"~"^(fuel|fast_food|restaurant|cafe|pharmacy)$"](${bb});
-nwr["shop"~"^(convenience|supermarket|chemist|gas)$"](${bb});
-);out body geom qt;`;
+nwr["amenity"~"^(fuel|fast_food|restaurant|cafe|pharmacy|library|car_wash)$"](${bb});
+nwr["shop"~"^(convenience|supermarket|chemist|gas|car_repair|car_parts|tyres|hardware|doityourself|bicycle|charity|second_hand|variety_store|farm)$"](${bb});
+nwr["leisure"="bowling_alley"](${bb});
+);out body geom qt;
+way["highway"~"^(path|cycleway|bridleway|footway)$"]["footway"!~"sidewalk|crossing"](${bb});out body geom qt;
+way["railway"~"^(rail|preserved|light_rail|narrow_gauge|disused|abandoned)$"](${bb});out body geom qt;
+relation["route"~"^(hiking|foot|bicycle|mtb|horse)$"](${bb});out body qt;`;
   let err;
   for (let round = 0; round < 4; round++) for (const url of OVERPASS) {
     try {
@@ -150,7 +156,7 @@ export async function buildLive(fromQ, toQ, say = () => { }) {
     else if (el.type === 'way' && t.building && el.geometry) bldWays.push(el);
     if (el.type === 'way' && (t.natural === 'water' || t.waterway === 'riverbank' || t.landuse === 'reservoir') && el.geometry) waterWays.push(el);
     if (el.type === 'relation' && t.natural === 'water') waterRels.push(el);
-    if (t.amenity || t.shop) pois.push(el);
+    if (t.amenity || t.shop || t.leisure === 'bowling_alley') pois.push(el);
   }
   // ---- graph: split ways at shared OSM nodes ----
   const use = new Map(); for (const w of roadWays) w.nodes.forEach((id, i) => use.set(id, (use.get(id) || 0) + (i === 0 || i === w.nodes.length - 1 ? 2 : 1)));
@@ -214,6 +220,7 @@ export async function buildLive(fromQ, toQ, say = () => { }) {
     if (nm.includes('cvs')) return 'csv';
     if (t.amenity === 'fuel' || t.shop === 'gas') return 'gas';
     if (['convenience', 'supermarket', 'chemist'].includes(t.shop) || t.amenity === 'pharmacy') return 'store';
+    const more = SHOPS[t.shop] || SHOPS[t.amenity] || (t.leisure === 'bowling_alley' ? 'fun' : null); if (more) return more;
     if (['fast_food', 'restaurant', 'cafe'].includes(t.amenity)) return 'food';
     return null;
   };
@@ -229,12 +236,12 @@ export async function buildLive(fromQ, toQ, say = () => { }) {
     if (specials.some(s => s.k === k && dist([s.x, s.z], xy) < 15)) continue;
     const s = { k, x: xy[0], z: xy[1], name: parody(t.brand || t.name, k) };
     let bi = -1, bd = 45; for (const i of nearBld(xy[0], xy[1], 60)) { const b = blds[i]; const d = pip(b.p, xy[0], xy[1]) ? 0 : dist([b.cx, b.cz], xy) * 0.7; if (d < bd) { bd = d; bi = i; } }
-    if (bi >= 0) { if (usedB.has(bi)) continue; usedB.add(bi); blds[bi].s = specials.length; s.bx = +blds[bi].cx.toFixed(1); s.bz = +blds[bi].cz.toFixed(1); }
+    if (bi >= 0) { if (usedB.has(bi)) continue; usedB.add(bi); s.bx = +blds[bi].cx.toFixed(1); s.bz = +blds[bi].cz.toFixed(1); }
     // service point: on the road edge in front of the building, so it can always be driven to
     const bx = s.bx ?? s.x, bz = s.bz ?? s.z, nr = nearRoad(bx, bz, 400); if (!nr) continue;
     const [d, px, pz, e] = nr, ux = (bx - px) / (d || 1), uz = (bz - pz) / (d || 1), off = Math.max(0, Math.min(e.w * 1.15 / 2 - 1.2, d - 2));
     let sx = px + ux * off, sz = pz + uz * off; if (nearBld(sx, sz, 40).some(i => pip(blds[i].p, sx, sz))) { sx = px; sz = pz; }
-    s.sx = +sx.toFixed(1); s.sz = +sz.toFixed(1); specials.push(s);
+    s.sx = +sx.toFixed(1); s.sz = +sz.toFixed(1); if (bi >= 0) blds[bi].s = specials.length; specials.push(s);
   }
   if (!specials.length) { // nowhere to go? put a roadside porta-potty near the middle
     const mid = [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2], nr = nearRoad(mid[0], mid[1], 3000);
@@ -305,5 +312,5 @@ export async function buildLive(fromQ, toQ, say = () => { }) {
   const dem = { x0: ex0, z0: ez0, step: 20, nx, nz, a, fine: { step: FST, size: FS, n: FN, rx, rz }, f2: lidar ? f2 : null,
     source: lidar ? 'USGS 3DEP 1 m lidar (S1M) + AWS Terrain Tiles' : 'AWS Terrain Tiles (terrarium) / USGS 3DEP', regions: fine };
   say('Ready!');
-  return { meta, packs, dem, aer: LiveAerial.make({ meta, packs, proj, start: nodes[na] }), from: A, to: B, lidar };
+  return { trails: trailsFromOSM(els, P), meta, packs, dem, aer: LiveAerial.make({ meta, packs, proj, start: nodes[na] }), from: A, to: B, lidar };
 }
