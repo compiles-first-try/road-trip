@@ -15,12 +15,12 @@ html,body{margin:0;height:100%;overflow:hidden;background:#9cc6e4;color:var(--in
 canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 .hud{position:fixed;pointer-events:none;z-index:2}
 .panel{background:var(--panel);border-radius:14px;padding:10px 14px;backdrop-filter:blur(4px)}
-#goal{top:12px;left:50%;transform:translateX(-50%);text-align:center;min-width:300px;max-width:92vw}
-#goal .lbl{font-size:13px;opacity:.8}
-#goal .name{font:900 22px/1.15 Nunito}
-#goal .dist{font:900 30px/1 Nunito;color:#7fe3ff}
+#goal{top:12px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;padding:6px 16px 6px 10px;max-width:min(480px,92vw);font:900 20px/1.15 Nunito}
+#goal svg{width:46px;height:46px;flex:none}
+#goal div>*{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#goal b{font:900 28px/1 Nunito}
+#goal small{font:800 14px/1.2 Nunito;color:#cfe3ee;margin-top:3px}
 #goal.brown{background:rgba(95,50,15,.92);animation:pulse 0.8s infinite alternate}
-#goal .turn{margin-top:6px;font:800 17px Nunito;color:#ffe08a}
 @keyframes pulse{to{box-shadow:0 0 0 6px rgba(255,170,60,.45)}}
 #urge{top:12px;right:12px;width:250px}
 #urge .row{display:flex;justify-content:space-between;align-items:center;font:900 15px Nunito}
@@ -28,7 +28,8 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 #urgefill{height:100%;width:20%;background:linear-gradient(90deg,#39d07a,#ffb020 55%,#8b5a2b 75%,#5a3010);transition:width .2s}
 #urge .fx{font-size:13px;color:#ffe08a;min-height:18px}
 #stats{top:12px;left:12px;font:900 18px Nunito}
-#stats div{margin-bottom:2px}
+#beatstars{color:#ffd34d;letter-spacing:2px;margin-right:6px}#beatlbl{font-size:.8em;opacity:.85}
+#beat.hurry #time{color:#ffb020}
 #money{color:#7dff9b}
 #speedo{bottom:14px;right:14px;text-align:right;width:220px}
 #spd{font:400 56px/1 Bungee}
@@ -40,24 +41,22 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 #mirror{display:none;top:150px;right:12px;width:250px;height:86px;border:4px solid #15181c;border-radius:14px;box-shadow:0 3px 10px rgba(0,0,0,.45),inset 0 0 0 1px rgba(255,255,255,.18)}#mirror.mad{border-color:#ff3b2f}
 #mini{bottom:14px;left:14px;padding:6px}
 #mini canvas{display:block;border-radius:10px;width:230px;height:230px}
-#mini .cap{font:800 12px Nunito;opacity:.85;margin-top:4px;max-width:230px}
+body.touch #mini{pointer-events:auto;touch-action:none}body.touch #mini::after{content:'🔍';position:absolute;right:8px;bottom:8px;font-size:14px}
 #street{bottom:12px;left:50%;transform:translateX(-50%);font:900 22px/1.15 Nunito;white-space:nowrap;background:#0b5a34;border:2px solid #fff;border-radius:8px;padding:6px 16px;text-align:center;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.45)}
 #street small{display:block;font:800 12px Nunito;opacity:.9}
 #street.new{animation:pop .35s ease-out}
 #street.off{background:#7a4a1c}
-#kids{top:120px;left:12px;width:200px;font:800 14px Nunito}
-#kids .say{margin-top:6px;background:#fff;color:#111;border-radius:12px;padding:6px 10px;display:none;font:800 15px Nunito}
-#kids .shield{color:#7fe3ff}
+#kids{top:92px;left:12px;width:200px}
+#kids .say{background:#fff;color:#111;border-radius:12px;padding:6px 10px;display:none;font:800 15px Nunito}
 #toasts{top:120px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;width:min(560px,90vw)}
-.toast{font:900 18px Nunito;padding:8px 16px;border-radius:12px;background:var(--panel);animation:pop .25s ease-out;text-align:center}
+.toast{font:900 17px Nunito;padding:6px 14px;border-radius:12px;background:var(--panel);animation:pop .25s ease-out;text-align:center}
 .toast.good{background:rgba(25,120,60,.9)}.toast.bad{background:rgba(190,25,25,.92)}.toast.warn{background:rgba(190,120,10,.92)}.toast.brown{background:rgba(110,60,20,.95)}
 @keyframes pop{from{transform:scale(.6);opacity:0}}
-#bigalert{position:fixed;top:30%;left:50%;transform:translate(-50%,-50%);z-index:4;display:none;text-align:center;background:#6b3a12;color:#fff;border:6px solid #ffb020;border-radius:24px;padding:22px 34px;pointer-events:none;animation:pop .3s ease-out,pulse .5s .3s infinite alternate;max-width:92vw}
-#bigalert b{display:block;font:400 64px/1 Bungee;color:#ffd34d;text-shadow:4px 4px 0 #000}
-#bigalert span{display:block;font:900 22px Nunito;margin-top:10px}
-#bigalert.small{background:rgba(20,26,34,.92);border-color:#ffd34d}#bigalert.small b{font-size:40px}
+#bigalert{position:fixed;top:104px;left:50%;transform:translateX(-50%);z-index:4;display:none;text-align:center;background:#6b3a12;color:#fff;border:3px solid #ffb020;border-radius:14px;padding:8px 18px;pointer-events:none;max-width:92vw}
+#bigalert b{display:block;font:400 26px/1 Bungee;color:#ffd34d;text-shadow:2px 2px 0 #000}
+#bigalert span{display:block;font:900 17px Nunito;margin-top:2px}
+#bigalert.small{background:rgba(20,26,34,.92);border-color:#ffd34d}
 #urge.brown{background:#6b3a12;border:3px solid #ffb020;animation:pulse .5s infinite alternate}
-#urge.brown .row span:first-child::after{content:' · CODE BROWN'}
 [hidden]{display:none!important}
 input.addr,input#streetIn{display:block;width:100%;padding:8px 12px;background:#243041;color:#fff;font:900 17px Nunito;border-radius:12px;border:0;min-height:46px}
 label.chk{display:flex;gap:10px;align-items:center;font:800 16px Nunito}label.chk input{width:22px;height:22px}
@@ -82,7 +81,7 @@ kbd{font:900 13px Nunito;background:#fff;color:#111;border-radius:6px;padding:2p
 .item{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;background:#1d2631;border-radius:12px;padding:10px 12px}
 .item b{font-size:17px}.item small{display:block;opacity:.8;font-size:14px}
 .big{font:400 40px Bungee;color:#7fe3ff}
-#trip{font:800 15px Nunito;color:#ffe08a;margin-top:8px;min-height:20px}
+#trip{font:800 15px/1.25 Nunito;color:#ffe08a;flex:1}
 .stars{font:400 44px Bungee;color:#ffd34d;letter-spacing:6px}
 #loading{position:fixed;inset:0;z-index:6;display:flex;align-items:center;justify-content:center;flex-direction:column;background:#141a22;font:900 20px Nunito}
 #touch{position:fixed;inset:auto 0 0 0;z-index:4;display:none;justify-content:space-between;align-items:flex-end;gap:8px;padding:0 max(10px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));pointer-events:none}
@@ -93,49 +92,75 @@ kbd{font:900 13px Nunito;background:#fff;color:#111;border-radius:6px;padding:2p
 #touch .pedals .gas{width:88px;height:118px;border-radius:22px;background:rgba(40,160,80,.55);font-size:18px}
 #touch .pedals .brake{width:78px;height:86px;border-radius:20px;background:rgba(190,40,40,.5);font-size:15px}
 #touch .pedals .drift{width:58px;height:58px;border-radius:16px;font-size:11px}
-#touch .acts{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;pointer-events:auto;max-width:330px;margin-bottom:2px}
-#touch .acts button{width:50px;height:50px;border-radius:14px;font-size:20px;line-height:1;display:flex;flex-direction:column;align-items:center;justify-content:center}
-#touch .acts small{font:900 9px Nunito;margin-top:2px;opacity:.9}
+#touch .acts{display:flex;gap:6px;pointer-events:auto}
+#touch .acts button{flex:0 1 50px;height:50px;border-radius:14px;font-size:20px;line-height:1;display:flex;flex-direction:column;align-items:center;justify-content:center}
+#touch .acts small{font:900 11px Nunito;margin-top:2px;white-space:nowrap}
+/* Pause and Honk come first from the right end, so they never move */
+#touch .acts{flex-direction:row-reverse}#touch .acts [data-k=pause]{order:-2;flex:none;width:50px}#touch .acts [data-k=honk]{order:-1;flex:none;width:50px}
+#touch .acts button.glow{background:#ffd34d;color:#111;border-color:#fff;box-shadow:0 0 0 4px rgba(255,211,77,.4)}
 .touchhelp{display:none}
-.gorow{position:sticky;bottom:-22px;background:#141a22;padding:10px 0;z-index:1}.gorow button{flex:1;min-height:52px}body.touch.compact .gorow{bottom:-14px}
+/* start menu: the middle scrolls, the Start row never does */
+#menu .card{max-width:780px;max-height:96vh;padding:0;display:flex;flex-direction:column;overflow:hidden}
+#menu .scroll{overflow:auto;padding:20px 26px 12px}
+#menu p.lead{margin:0 0 4px}
+.gorow{display:flex;gap:14px;align-items:center;padding:12px 26px;background:#1b2533;flex:none}.gorow #go{min-height:54px;font-size:20px;padding:10px 28px;white-space:nowrap}
+.row3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 12px}.row3 .wide{grid-column:span 2}
+.fold{margin:10px 0 0;padding:10px 12px;background:#1b2533;border-radius:14px}.fold summary{font:900 16px Nunito;cursor:pointer}
+#cars{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+#cars button{position:relative;padding:4px 8px 8px;min-height:0;background:#243041;border:3px solid transparent;border-radius:14px;font:900 13px/1.15 Nunito;text-align:left;color:#fff}
+#cars button[aria-checked=true]{border-color:#ffd34d;background:#2f4058}
+#cars i.pic{display:block;aspect-ratio:16/9;background:url(models/cars.webp) 0 0/500% 200%}
+#cars button.locked .pic{filter:grayscale(.75) brightness(.7)}
+#cars .nm{display:block;white-space:nowrap;font-size:12.5px;letter-spacing:-.1px}
+#cars .st{display:flex;align-items:center;gap:6px;font:800 11px Nunito;margin-top:3px}#cars .st u{text-decoration:none;width:34px;opacity:.85}#cars .st i{flex:1;height:7px;border-radius:4px;background:#111820;overflow:hidden}#cars .st b{display:block;height:100%;background:#7fe3ff}#cars .st.t b{background:#39d07a}
+#cars .tag{display:inline-block;margin:3px 0 1px;font:900 12px/1.4 Nunito;background:#111820;border-radius:7px;padding:1px 7px}#cars .locked .tag{background:#ffd34d;color:#111}
+body.inmenu .hud{display:none!important}
 body.touch .touchhelp{display:block;font-size:15px!important;background:#1d2631;border-radius:12px;padding:10px 12px}
-body.touch .keys{display:none}
+body.touch #menu .keys{display:none}
 body.touch{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;overscroll-behavior:none}
-body.touch #prompt{bottom:auto;top:46%;font-size:17px}
+body.touch #prompt{bottom:62px;font-size:16px;padding:8px 14px}
 /* phone in landscape: compact HUD that stays out of the thumbs' way */
 body.touch.compact #stats{top:6px;left:8px;font-size:13px;padding:4px 8px;border-radius:10px}
-body.touch.compact #stats #carname{display:none}
-body.touch.compact #goal{top:6px;min-width:0;padding:4px 12px;border-radius:10px;max-width:46vw}
-body.touch.compact #goal .lbl{font-size:10px}body.touch.compact #goal .name{font-size:14px}body.touch.compact #goal .dist{font-size:18px}body.touch.compact #goal .turn{font-size:12px;margin-top:2px}
+body.touch.compact #goal{top:6px;padding:4px 12px 4px 8px;border-radius:10px;max-width:46vw;gap:8px;font-size:15px}
+body.touch.compact #goal svg{width:34px;height:34px}body.touch.compact #goal b{font-size:20px}body.touch.compact #goal small{font-size:13px;margin-top:1px}
 body.touch.compact #urge{top:6px;right:8px;width:150px;padding:5px 9px;border-radius:10px}
 body.touch.compact #urge .row{font-size:12px}body.touch.compact #urgebar{height:14px;margin:3px 0 2px}body.touch.compact #urge .fx{font-size:11px;min-height:0}body.touch.compact #inv{display:none}
 body.touch.compact #speedo{top:78px;bottom:auto;right:8px;width:150px;padding:5px 9px;border-radius:10px}
 body.touch.compact #spd{font-size:26px}body.touch.compact #spd small{font-size:11px}
 body.touch.compact .bar{font-size:10px;margin-top:2px}body.touch.compact .bar i{height:7px}body.touch.compact .bar span{width:40px}
-body.touch.compact #fixhint{font-size:10px!important}
 body.touch.compact #mini{top:56px;left:8px;bottom:auto;padding:4px;border-radius:10px}
-body.touch.compact #mini canvas{width:118px;height:118px;border-radius:8px}body.touch.compact #mini .cap{display:none}
-body.touch.compact #kids{top:186px;left:8px;width:150px;font-size:11px;padding:4px 8px;background:none;backdrop-filter:none}
-body.touch.compact #kids>div:not(.say){display:none}body.touch.compact #kids .say{font-size:12px}
-body.touch.compact #street{top:86px;bottom:auto;font-size:15px;padding:2px 12px;border-width:1.5px;border-radius:6px;max-width:44vw;overflow:hidden;text-overflow:ellipsis}body.touch.compact #street small{display:inline;font-size:11px;margin-left:8px}
-body.touch.compact #toasts{top:120px;width:min(420px,60vw)}body.touch.compact .toast{font-size:13px;padding:5px 10px}
-body.touch.compact #bigalert{top:38%;padding:10px 18px;border-width:4px}body.touch.compact #bigalert b{font-size:30px}body.touch.compact #bigalert span{font-size:14px}body.touch.compact #bigalert.small b{font-size:24px}
+body.touch.compact #mini canvas{width:118px;height:118px;border-radius:8px}
+body.touch.compact #kids{top:186px;left:8px;width:150px;padding:0;background:none;backdrop-filter:none}body.touch.compact #kids .say{font-size:12px}
+body.touch.compact #street{bottom:max(10px,env(safe-area-inset-bottom));font-size:15px;padding:2px 12px;border-width:1.5px;border-radius:6px;max-width:40vw;overflow:hidden;text-overflow:ellipsis}body.touch.compact #street small{display:inline;font-size:11px;margin-left:8px}
+body.touch.compact #toasts{width:min(420px,60vw)}body.touch.compact .toast{font-size:14px;padding:4px 12px}
+body.touch.compact #bigalert{padding:4px 14px;width:max-content;max-width:calc(100vw - 350px)}body.touch.compact #bigalert b{font-size:19px}body.touch.compact #bigalert span{font-size:14px}
 body.touch.compact .card{padding:14px 16px;max-height:96vh;border-radius:14px}
-body.touch.compact h1{font-size:30px}body.touch.compact h2{font-size:22px}body.touch.compact .card p{font-size:14px;margin:4px 0 8px}
+body.touch.compact h1{font-size:26px}body.touch.compact #menu .card{padding:0}body.touch.compact #menu .scroll{padding:10px 14px 8px}body.touch.compact .gorow{padding:8px 14px}body.touch.compact .gorow #go{min-height:48px;font-size:18px}
+body.touch.compact #cars{display:flex;overflow-x:auto;scroll-snap-type:x proximity;padding-bottom:4px}body.touch.compact #cars button{flex:0 0 132px;scroll-snap-align:center;min-height:0;font-size:12px}
+body.touch.compact h2{font-size:22px}body.touch.compact .card p{font-size:14px;margin:4px 0 8px}
 body.touch.compact label{margin:6px 0 2px;font-size:13px}body.touch.compact select,body.touch.compact button{min-height:40px;font-size:15px}
 body.touch.compact #fight .card{max-width:min(840px,calc((100vh - 175px) * 1.9 + 16px))!important;padding:8px!important}
 body.touch.compact #fighthelp{font-size:13px!important;margin:4px 0!important}body.touch.compact #fighttitle{font-size:18px!important;margin:0 0 4px!important}
 body.touch.compact #fight button[data-f]{min-height:48px}body.touch.compact #fightescape{margin:4px 0 0!important}
 body.touch.compact #mirror{left:8px;right:auto;width:142px;height:50px;border-width:3px;border-radius:9px}
-/* phone held upright */
+/* phone sideways: helper buttons above the pedals, four to a row, so they stay out of the middle of the view */
+body.touch.compact:not(.portrait) #touch .acts{position:fixed;right:max(10px,env(safe-area-inset-right));bottom:138px;width:218px;flex-flow:row-reverse wrap-reverse;justify-content:flex-start}
+body.touch.compact:not(.portrait) #menu .lead{display:none}
+body.touch.compact:not(.portrait) #bigalert b,body.touch.compact:not(.portrait) #bigalert span{display:inline;margin:0 4px}
+/* phone held upright: buttons above the pedals, then map and speed, then the street sign */
 body.touch.compact.portrait #mirror{left:50%!important;margin-left:-71px}
-body.touch.portrait #touch .acts{position:fixed;left:0;right:0;bottom:calc(140px + env(safe-area-inset-bottom));max-width:none;padding:0 8px}
-body.touch.portrait #mini{top:auto;bottom:calc(262px + env(safe-area-inset-bottom))}
-body.touch.portrait #speedo{top:auto;bottom:calc(262px + env(safe-area-inset-bottom))}
-body.touch.portrait #goal{top:96px;max-width:94vw}
-body.touch.portrait #street{top:182px;max-width:92vw}body.touch.portrait #toasts{top:222px}
+body.touch.portrait #touch .acts{position:fixed;left:8px;right:8px;bottom:calc(140px + env(safe-area-inset-bottom))}
+body.touch.portrait #mini{top:auto!important;bottom:calc(200px + env(safe-area-inset-bottom))}
+body.touch.portrait #speedo{top:auto!important;bottom:calc(200px + env(safe-area-inset-bottom))}
+body.touch.portrait #goal{top:64px;max-width:94vw}
+body.touch.portrait #street{left:8px;transform:none;max-width:92vw;bottom:calc(334px + env(safe-area-inset-bottom))}
+body.touch.portrait #prompt{bottom:calc(376px + env(safe-area-inset-bottom));width:max-content;max-width:92vw}
+body.touch.portrait #bigalert{max-width:94vw}body.touch.portrait #toasts{width:94vw}
 body.touch.portrait #kids{display:none}
-@media(max-width:700px){#urge{width:170px}#mini canvas{width:150px;height:150px}#kids{display:none}#spd{font-size:40px}#speedo{width:160px}#goal .name{font-size:17px}#goal .dist{font-size:24px}h1{font-size:36px}}
+body.touch.portrait .row3{grid-template-columns:1fr 1fr}body.touch.portrait .row3>div:first-child,body.touch.portrait .row3 .wide{grid-column:1/-1}
+@media(max-height:399px){body.touch.compact:not(.portrait) #touch .acts{width:auto;flex-wrap:nowrap}body.touch.compact:not(.portrait) #prompt{bottom:104px}body.touch.compact:not(.portrait) #street{max-width:24vw}}
+@media(max-height:760px){body.touch.portrait #mini canvas{width:92px!important;height:92px!important}body.touch.portrait #street{bottom:calc(308px + env(safe-area-inset-bottom))}body.touch.portrait #prompt{bottom:calc(346px + env(safe-area-inset-bottom))}}
+@media(max-width:700px){#urge{width:170px}#mini canvas{width:150px;height:150px}#kids{display:none}#spd{font-size:40px}#speedo{width:160px}h1{font-size:36px}#cars{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -144,10 +169,10 @@ body.touch.portrait #kids{display:none}
 <canvas id="c"></canvas>
 <div id="vignette"></div><div id="splat"></div>
 
-<div class="hud panel" id="stats"><div>Time <span id="time">0:00</span></div><div id="money">$0</div><div style="font-size:13px;opacity:.8" id="carname"></div></div>
-<div class="hud panel" id="goal"><div class="lbl" id="goallbl">Drive to</div><div class="name" id="goalname">…</div><div class="dist" id="goaldist">–</div><div class="turn" id="turn"></div></div>
+<div class="hud panel" id="stats"><div id="beat" title="Time left for this many stars"><span id="beatstars">★★★</span><span id="time">0:00</span> <span id="beatlbl">left</span></div><div id="money">$0</div></div>
+<div class="hud panel" id="goal"><svg viewBox="0 0 48 48" fill="none" stroke="#ffe08a" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path id="navarrow" d=""/></svg><div><b id="navdist"></b><span id="navroad"></span><small id="navto"></small></div></div>
 <div class="hud panel" id="urge"><div class="row"><span>Urge to go</span><span id="urgepct">0%</span></div><div id="urgebar"><div id="urgefill"></div></div><div class="fx" id="urgefx"></div><div style="font:800 13px Nunito" id="inv"></div></div>
-<div class="hud panel" id="kids"><div id="kidswho">Back seat: Mia &amp; Leo</div><div class="shield" id="kidssub">Kids are immune: never hurt</div><div class="say" id="kidsay"></div></div>
+<div class="hud" id="kids"><div class="say" id="kidsay"></div></div>
 <div class="hud" id="toasts"></div>
 <div class="hud panel" id="speedo"><div id="spd">0<small> mph</small></div>
   <div class="bar"><span>Engine</span><i><b id="hEngine"></b></i></div>
@@ -156,7 +181,7 @@ body.touch.portrait #kids{display:none}
   <div id="fixhint" style="font:900 13px Nunito;color:#ffe08a;margin-top:4px"></div>
 </div>
 <div class="hud" id="mirror" aria-label="Rear-view mirror"></div>
-<div class="hud panel" id="mini"><canvas id="minimap" width="460" height="460"></canvas><div class="cap" id="minicap"></div></div>
+<div class="hud panel" id="mini"><canvas id="minimap" width="460" height="460"></canvas></div>
 <div class="hud panel" id="street"></div>
 <div class="hud" id="prompt"></div>
 
@@ -164,61 +189,45 @@ body.touch.portrait #kids{display:none}
   <div class="grp steer"><button data-k="left" aria-label="Steer left">◀</button><button data-k="right" aria-label="Steer right">▶</button></div>
   <div class="acts">
     <button data-k="honk" aria-label="Honk">📯<small>Honk</small></button>
-    <button data-k="fix" aria-label="Hold to duct-tape the car">🩹<small>Hold fix</small></button>
-    <button data-k="repair" aria-label="GPS to repair shop">🔧<small>Shop</small></button>
-    <button data-k="hold" aria-label="Skip the toilet and race to the destination">🏁<small>Hold it</small></button>
-    <button data-k="i1" aria-label="Use mints">🍬<small id="tc1">0</small></button>
-    <button data-k="i2" aria-label="Use fiber bar">🌾<small id="tc2">0</small></button>
-    <button data-k="i3" aria-label="Use Stop-It">🛑<small id="tc3">0</small></button>
-    <button data-k="i4" id="tb4" hidden aria-label="Use Mega Tape">🧻<small id="tc4">0</small></button>
-    <button data-k="i5" id="tb5" hidden aria-label="Throw a Peace Pie">🥧<small id="tc5">0</small></button>
-    <button data-k="map" aria-label="Zoom minimap">🗺️<small>Map</small></button>
-    <button data-k="reset" aria-label="Back onto the road">↩️<small>Road</small></button>
+    <button data-k="fix" hidden aria-label="Hold to duct-tape the car">🩹<small id="fixlbl">Tape</small></button>
+    <button data-k="repair" hidden aria-label="GPS to repair shop">🔧<small id="shoplbl">Shop</small></button>
+    <button data-k="hold" hidden aria-label="Skip the toilet and race to the destination">🏁<small>Hold it</small></button>
+    <button data-k="i1" hidden aria-label="Use mints">🍬<small id="tc1">0</small></button>
+    <button data-k="i2" hidden aria-label="Use fiber bar">🌾<small id="tc2">0</small></button>
+    <button data-k="i3" hidden aria-label="Use Stop-It">🛑<small id="tc3">0</small></button>
+    <button data-k="i4" hidden aria-label="Use Mega Tape">🧻<small id="tc4">0</small></button>
+    <button data-k="i5" hidden aria-label="Throw a Peace Pie">🥧<small id="tc5">0</small></button>
+    <button data-k="reset" hidden aria-label="Back onto the road">↩️<small>Road</small></button>
     <button data-k="pause" aria-label="Pause">⏸️<small>Pause</small></button>
   </div>
   <div class="grp pedals"><button data-k="drift" class="drift" aria-label="Handbrake">DRIFT</button><button data-k="brake" class="brake" aria-label="Brake">BRAKE</button><button data-k="gas" class="gas" aria-label="Gas">GAS</button></div>
 </div>
 
 <div class="screen" id="menu"><div class="card">
+ <div class="scroll">
   <h1>Road Trip</h1>
-  <p>Family road trip through <b id="townName">East Hampton, CT</b>. Real roads. Real buildings. Dad ate the gas-station burrito. Get from <b>A</b> to <b>B</b> fast, and find a toilet before it's too late.</p>
-  <details id="anywhere" style="margin:10px 0;padding:10px 12px;background:#1b2533;border-radius:14px">
-    <summary style="font:900 17px Nunito;cursor:pointer">🌎 Play anywhere: type two real addresses</summary>
+  <p class="lead">Real roads of <b id="townName">East Hampton, CT</b>. Get to <b>B</b>, and find a toilet before it's too late.</p>
+  <div class="row3">
+    <div><label for="selMode">Mode</label><select id="selMode"><option value="trip">Road trip, A to B</option><option value="free">Free roam</option></select></div>
+    <div class="trip"><label for="selA">A: Start</label><select id="selA"></select></div>
+    <div class="trip"><label for="selB">B: Destination</label><select id="selB"></select></div>
+    <div class="free wide" hidden><label for="streetIn">Start on this street</label>
+      <input id="streetIn" list="streets" placeholder="e.g. Main Street" autocomplete="off">
+      <datalist id="streets"></datalist>
+      <label class="chk"><input type="checkbox" id="urgeOn"> Keep the urge meter on (bathroom emergencies)</label></div>
+  </div>
+  <label id="carsLbl">Vehicle</label><div id="cars" role="radiogroup" aria-labelledby="carsLbl"></div>
+  <details class="fold"><summary>🎮 How to play</summary>
+  <p class="touchhelp">◀ ▶ steer on the left, GAS and BRAKE on the right. Other buttons show up when you need them, and the one you need most turns yellow. <b>Tap the map</b> to zoom it: C = shop, FIX = repairs, WC = toilet. Tap the yellow box to use a toilet or shop. <b>Turn your phone sideways</b> for the best view.</p>
+  </details>
+  <details class="fold" id="anywhere"><summary>🌎 Play anywhere: type two real addresses</summary>
     <label for="fromIn">A: Start address</label><input id="fromIn" class="addr" placeholder="e.g. 20 Main St, East Hampton, CT" autocomplete="street-address">
     <label for="toIn">B: Destination address</label><input id="toIn" class="addr" placeholder="e.g. Hurd State Park, CT" autocomplete="off">
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px"><button id="buildGo" type="button">Build this map</button><button id="homeGo" type="button" hidden>Back to East Hampton</button></div>
     <p style="font-size:13px;opacity:.75;margin:6px 0 0">Up to 5.5 miles apart. Building takes about 20 to 60 seconds.</p>
   </details>
-  <label for="selMode">Mode</label>
-  <select id="selMode"><option value="trip">Road trip: get from A to B before nature calls</option><option value="free">Free roam: drive anywhere, explore your street</option></select>
-  <div class="row2" id="tripOpts">
-    <div><label for="selA">A: Start</label><select id="selA"></select></div>
-    <div><label for="selB">B: Destination</label><select id="selB"></select></div>
-  </div>
-  <div id="freeOpts" hidden>
-    <label for="streetIn">Start on this street (type to search)</label>
-    <input id="streetIn" list="streets" placeholder="e.g. Main Street" autocomplete="off">
-    <datalist id="streets"></datalist>
-    <label class="chk"><input type="checkbox" id="urgeOn"> Keep the urge meter on (bathroom emergencies)</label>
-  </div>
-  <label for="selCar">Vehicle</label><select id="selCar"></select>
-  <div id="trip"></div>
-  <p class="touchhelp">📱 <b>Phone controls:</b> ◀ ▶ steer on the left, GAS and BRAKE on the right. Small buttons in the middle: honk, hold 🩹 to duct-tape, 🔧 GPS to a repair shop, snacks, map, pause (the pause menu also turns the mirror on or off). Tap the yellow box to use a toilet or shop. <b>Turn your phone sideways</b> for the best view.</p>
-  <div class="keys">
-    <kbd>W A S D / Arrows</kbd><span>Drive and steer</span>
-    <kbd>Space</kbd><span>Handbrake (drift)</span>
-    <kbd>H</kbd><span>Honk: cars may move over… or get mad</span>
-    <kbd>E</kbd><span>Use toilet, shop, or garage when stopped at a glowing ring</span>
-    <kbd>1 2 3 4 5</kbd><span>Use items (mints, fiber bar, Stop-It, Mega Tape, Peace Pie)</span>
-    <kbd>F</kbd><span>Stop and hold to duct-tape the car (free, up to 70%)</span>
-    <kbd>G</kbd><span>GPS to the nearest repair shop (gas station)</span>
-    <kbd>B</kbd><span>During Code Brown: skip the toilet and race to the destination (press again for the toilet)</span>
-    <kbd>J / K</kbd><span>Fistfight: punch / hold to block</span>
-    <kbd>M</kbd><span>Zoom the minimap out (great for exploring)</span>
-    <kbd>C</kbd><span>Camera</span> <kbd>V</kbd><span>Rear-view mirror on/off</span> <kbd>R</kbd><span>Back onto the road</span> <kbd>N</kbd><span>Sound on/off</span> <kbd>P</kbd><span>Pause</span>
-  </div>
-  <div class="gorow" style="display:flex;gap:10px;flex-wrap:wrap"><button id="go">Start the trip</button></div>
-  <p style="font-size:13px;opacity:.7;margin-top:12px">Map data © OpenStreetMap contributors and Overture Maps Foundation. Roads, buildings, trees and hills from the CT GIS Office, NOAA and USGS lidar surveys. Aerial photos: USDA NAIP via USGS The National Map. Cars by Kenney (CC0); kart, e-bike, bus and motorhome made for this game. Store names are parodies.</p>
+ </div>
+ <div class="gorow"><button id="go">Start the trip</button><div id="trip" aria-live="polite"></div></div>
 </div></div>
 
 <div id="bigalert"><b></b><span></span></div>

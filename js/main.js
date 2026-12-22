@@ -139,7 +139,6 @@ function buildPlayer() {
   const arrow = new THREE.Mesh(new THREE.ShapeGeometry(cs), new THREE.MeshBasicMaterial({ color: 0x35e0ff, transparent: true, opacity: 0.75, depthWrite: false, side: THREE.DoubleSide }));
   arrow.rotation.x = -Math.PI / 2; const ag = new THREE.Group(); ag.add(arrow); scene.add(ag); P.arrow?.parent?.remove(P.arrow); P.arrow = ag;
   scene.add(P.mesh);
-  $('kidswho').textContent = c.solo ? 'On the walkie-talkie: Mia & Leo' : 'Back seat: Mia & Leo'; $('kidssub').textContent = c.solo ? 'Mom has them in the car behind you' : 'Kids are immune: never hurt';
 }
 function carStat() {
   const c = ride(), u = profile.upg;
@@ -255,15 +254,28 @@ function sfx(n, dist = 0) {
 }
 
 // ---------------- HUD helpers ----------------
-function bigAlert(title, sub, small) {
-  const el = $('bigalert'); el.querySelector('b').textContent = title; el.querySelector('span').textContent = sub;
-  el.className = small ? 'small' : ''; el.style.display = 'block'; clearTimeout(bigAlert.t); bigAlert.t = setTimeout(() => el.style.display = 'none', small ? 3200 : 4500);
+// One message slot under the direction card: a banner (bigAlert) or one toast at a time. The rest wait their turn; stale ones are dropped.
+const MSG = { now: null, wait: [], ask: '' };
+function bigAlert(title, sub, small, ask) { // ask = the phone button that answers it (it lights up while the banner shows)
+  const el = $('bigalert'); el.querySelector('b').textContent = title; el.querySelector('span').textContent = sub; el.className = small ? 'small' : '';
+  $('toasts').replaceChildren(); el.style.display = 'block'; MSG.ask = ask || ''; MSG.now = { alert: true, t: performance.now(), min: small ? 1800 : 2800, max: small ? 3200 : 4500 };
 }
 function toast(text, kind = '') {
-  const el = document.createElement('div'); el.className = 'toast ' + kind; el.textContent = text; $('toasts').prepend(el);
-  while ($('toasts').children.length > 4) $('toasts').lastChild.remove();
-  setTimeout(() => el.remove(), 3800);
+  if (MSG.now?.text === text) { MSG.now.t = performance.now(); return; }
+  if (MSG.wait.some(m => m.text === text)) return;
+  MSG.wait.push({ text, kind, born: performance.now() }); if (MSG.wait.length > 3) MSG.wait.splice(Math.max(0, MSG.wait.findIndex(m => m.kind !== 'bad')), 1);
+  messages();
 }
+function messages() {
+  const t = performance.now(), n = MSG.now;
+  MSG.wait = MSG.wait.filter(m => t - m.born < (m.kind === 'bad' ? 9000 : 5000));
+  if (n && t - n.t < (MSG.wait.length ? n.min : n.max)) return;
+  if (n) { $('bigalert').style.display = 'none'; $('toasts').replaceChildren(); MSG.now = null; MSG.ask = ''; }
+  const m = MSG.wait.shift(); if (!m) return;
+  const el = document.createElement('div'); el.className = 'toast ' + m.kind; el.textContent = m.text; $('toasts').replaceChildren(el);
+  MSG.now = { text: m.text, t, min: 1300, max: 3800 };
+}
+setInterval(messages, 150);
 let kidTimer = 0;
 function kidSay(kind) { const l = KIDS[kind]; const el = $('kidsay'); el.textContent = (Math.random() < .5 ? 'Mia: ' : 'Leo: ') + l[Math.floor(Math.random() * l.length)]; el.style.display = 'block'; kidTimer = 4; }
 function addMoney(n) { profile.money += n; S.earned += n; saveProfile(); }
@@ -300,7 +312,7 @@ function codeBrown() {
   S.toiletTarget = t.s; S.goal = { name: `${t.s.name} (toilet!)`, node: t.node, x: t.s.sx, z: t.s.sz, toilet: true };
   routeToGoal(); kidSay('brown'); sfx('rumble'); sfx('alarm');
   S.holdIt = false;
-  bigAlert('CODE BROWN!', `You need a toilet NOW. Follow the orange line to ${t.s.name}. Feeling brave? ${TOUCH ? 'Tap 🏁' : 'Press B'} to skip the toilet and race to ${world.dest[S.B]?.name || 'your destination'}.`);
+  bigAlert('CODE BROWN!', 'Follow the orange line to a toilet.' + (S.free ? '' : TOUCH ? ' Or tap Hold it.' : ' Or press B to hold it.'), false, 'hold');
 }
 // during Code Brown the player may gamble: skip the toilet and race to the destination (urge keeps rising; 100% = accident)
 function toggleHoldIt() {
@@ -311,14 +323,14 @@ function toggleHoldIt() {
 }
 function backToTrip() { if (S.free) { S.phase = 'trip'; S.goal = null; S.route = null; S.toiletTarget = null; drawRoute(); return; } S.phase = 'trip'; const B = world.dest[S.B]; S.goal = { name: B.name, node: B.node, x: B.x, z: B.z }; S.toiletTarget = null; routeToGoal(); }
 
-// next turn instruction from the route
+// next turn on the route: { dir: left | right | up, d: metres to it, road }; last = no more turns before the goal
 function nextTurn() {
-  const r = S.route; if (!r) return '';
+  const r = S.route; if (!r) return null;
   let pi = 0, bd = Infinity; const pts = r.pts;
   for (let i = 0; i < pts.length; i++) { const d = (pts[i][0] - P.x) ** 2 + (pts[i][1] - P.z) ** 2; if (d < bd) { bd = d; pi = i; } }
   // walk steps to find which step pi is in
   let idx = 0, si = 0; for (; si < r.steps.length; si++) { idx += world.edges[r.steps[si].e].p.length - 1; if (idx >= pi) break; }
-  const cur = world.edges[r.steps[si]?.e]; if (!cur) return '';
+  const cur = world.edges[r.steps[si]?.e]; if (!cur) return null;
   const label = e => e.n || e.r || 'unnamed road';
   let dist = 0; { // remaining on current step
     for (let i = pi + 1; i <= Math.min(idx, pts.length - 1); i++) dist += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
@@ -332,13 +344,11 @@ function nextTurn() {
       const cross = d1[0] * d2[1] - d1[1] * d2[0], dot = d1[0] * d2[0] + d1[1] * d2[1];
       const ang = Math.atan2(cross, dot) * 180 / Math.PI; // + = right (x east, z south)
       if (!rename && Math.abs(ang) < 50) { dist += e.L; continue; }
-      if (!rename) return `${ang > 0 ? '➡ Turn right' : '⬅ Turn left'} to stay on ${label(e)} in ${fmtD(dist)}`;
-      const how = Math.abs(ang) < 25 ? '⬆ Continue onto' : ang > 0 ? '➡ Turn right onto' : '⬅ Turn left onto';
-      return `${how} ${label(e)} in ${fmtD(dist)}`;
+      return { dir: Math.abs(ang) < 25 ? 'up' : ang > 0 ? 'right' : 'left', d: dist, road: label(e) };
     }
     dist += e.L;
   }
-  return `⬆ Stay on ${label(cur)}`;
+  return { dir: 'up', road: label(cur), last: true };
 }
 
 // ---------------- menu ----------------
@@ -350,29 +360,39 @@ function setupMenu() {
   const goLive = () => { const f = $('fromIn').value.trim(), t = $('toIn').value.trim(); if (!f || !t) { $('trip').textContent = 'Type both addresses first.'; return; } location.search = '?' + new URLSearchParams({ from: f, to: t }); };
   $('buildGo').onclick = goLive; for (const id of ['fromIn', 'toIn']) $(id).onkeydown = e => { if (e.key === 'Enter') goLive(); };
   $('homeGo').onclick = () => { location.search = ''; };
+  let pick = profile.car; // the vehicle that is selected in the menu; it can be one the player doesn't own yet
+  const topMax = Math.max(...Object.values(CARS).map(c => c.max)), keysOf = Object.keys(CARS);
+  const drawCars = free => {
+    const at = $('cars').scrollLeft;
+    $('cars').innerHTML = keysOf.map((k, i) => { const c = CARS[k], own = profile.owned.includes(k), lock = !own && !free;
+      return `<button type="button" role="radio" aria-checked="${k === pick}" data-car="${k}" class="${lock ? 'locked' : ''}" aria-label="${esc(c.name)}, top speed ${Math.round(c.max * MPH)} miles per hour${lock ? ', costs $' + c.price : ''}"><i class="pic" style="background-position:${i % 5 * 25}% ${i < 5 ? 0 : 100}%"></i><span class="nm">${esc(c.name)}</span>${lock ? `<span class="tag">🔒 $${c.price}</span>` : own ? '<span class="tag">Yours</span>' : '<span class="tag">Borrow</span>'}<span class="st"><u>Speed</u><i><b style="width:${c.max / topMax * 100}%"></b></i></span><span class="st t"><u>Tough</u><i><b style="width:${clamp((1.9 - c.armor) / 1.6, 0.05, 1) * 100}%"></b></i></span></button>`; }).join('');
+    $('cars').scrollLeft = at;
+  };
+  $('cars').onclick = e => { const k = e.target.closest('button')?.dataset.car; if (!k) return; pick = k; if (profile.owned.includes(k)) { profile.car = k; saveProfile(); } refreshMenu(); $('cars').querySelector('[aria-checked=true]').focus(); };
   refreshMenu = () => {
-    const free = $('selMode').value === 'free', had = $('selCar').value; // free roam: try any vehicle
-    $('selCar').innerHTML = Object.keys(CARS).filter(k => free || profile.owned.includes(k)).map(k => `<option value="${k}">${esc(CARS[k].name)}${free && !profile.owned.includes(k) ? ' (borrow it)' : ''}</option>`).join(''); $('selCar').value = free && CARS[had] ? had : profile.car;
-    if ($('selMode').value === 'free') { $('go').disabled = false; $('trip').textContent = 'No timer, no destination. Drive anywhere in town, in any vehicle. ' + (TOUCH ? 'Tap 🗺️' : 'Press M') + ' to zoom the map out.'; return; }
+    const free = $('selMode').value === 'free'; if (S.mode !== 'menu') pick = profile.car; drawCars(free);
+    if (free) { $('go').disabled = false; $('trip').textContent = 'Drive anywhere, in any vehicle. No timer.'; return; }
+    if (!profile.owned.includes(pick)) { const c = CARS[pick]; $('go').disabled = true; $('trip').textContent = `${c.name} costs $${c.price}. You have $${profile.money}. ${profile.money >= c.price ? 'Buy it at a repair shop (FIX on the map).' : 'Trips and close calls earn cash.'}`; return; }
     const a = +$('selA').value, b = +$('selB').value;
     if (a === b) { $('trip').textContent = 'Pick two different places.'; $('go').disabled = true; return; }
     const r = world.route(world.dest[a].node, world.dest[b].node); $('go').disabled = !r;
-    $('trip').textContent = r ? `Trip: ${fmtD(r.len)} on real roads · you have $${profile.money}` : 'No route found.';
+    $('trip').textContent = r ? `${fmtD(r.len)} · ★★★ under ${fmtT(tripPar(a, b) * 0.8)} · you have $${profile.money}` : 'No route found.';
   };
   for (const id of ['selA', 'selB']) $(id).onchange = refreshMenu;
   const names = [...new Set(world.edges.filter(e => e.n && world.main[e.a]).map(e => e.n))].sort();
   names.unshift(...world.trails.names); // trails can be picked as a start too
   $('streets').innerHTML = names.map(n => `<option value="${esc(n)}">`).join('');
-  $('selMode').onchange = () => { const free = $('selMode').value === 'free'; $('tripOpts').hidden = free; $('freeOpts').hidden = !free; $('go').textContent = free ? 'Start exploring' : 'Start the trip'; refreshMenu(); };
-  $('selCar').onchange = () => { const k = $('selCar').value; if (profile.owned.includes(k)) { profile.car = k; saveProfile(); } };
-  $('go').onclick = () => { initAudio(); goFullscreen(); if ($('selMode').value === 'free') startFree($('streetIn').value, $('urgeOn').checked, $('selCar').value); else startTrip(+$('selA').value, +$('selB').value); };
+  $('selMode').onchange = () => { const free = $('selMode').value === 'free'; for (const e of document.querySelectorAll('.row3 .trip')) e.hidden = free; document.querySelector('.row3 .free').hidden = !free; $('go').textContent = free ? 'Start exploring' : 'Start the trip'; refreshMenu(); };
+  $('go').onclick = () => { initAudio(); goFullscreen(); if ($('selMode').value === 'free') startFree($('streetIn').value, $('urgeOn').checked, pick); else startTrip(+$('selA').value, +$('selB').value); };
   refreshMenu(); $('menu').style.display = 'flex'; S.mode = 'menu';
 }
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
 
+// time to beat for the trip A to B: 2 stars at par, 3 stars at 80 % of it
+const tripPar = (a, b) => (world.route(world.dest[a].node, world.dest[b].node)?.len || 3000) / 15;
 async function startTrip(a, b) {
   await world.ensureDem(world.dest[a].x, world.dest[a].z);
-  S.ride = null; S.A = a; S.B = b; const A = world.dest[a];
+  S.ride = null; S.A = a; S.B = b; S.par = tripPar(a, b); S.stars = 3; const A = world.dest[a];
   Object.assign(S, { free: false, urgeOn: true, t: 0, urge: 15, rateMult: 1, phase: 'trip', fiberT: 0, stopT: 0, coffeeT: 0, checkT: 0, smokeT: 0, breakT: 100 + Math.random() * 40, waterT: 0, earned: 0, miss: 0, combo: 0, warned40: false, accident: false });
   Object.assign(P, { engine: 100, tires: 100, body: 100, speed: 0, vx: 0, vz: 0 });
   traffic.clear(); for (const c of cash) scene.remove(c); cash = []; resetClocks();
@@ -386,8 +406,8 @@ async function startTrip(a, b) {
   const expected = (S.route?.len || 3000) / 17; S.urgeRate = clamp((60 - 15) / (0.5 * expected), 0.12, 0.5);
   world.update(P.x, P.z, P.x, P.z);
   $('menu').style.display = 'none'; S.mode = 'drive';
-  $('carname').textContent = ride().name;
-  toast(`Go! Get to ${world.dest[b].name}`, 'good'); kidSay('idle');
+  
+  toast(`Go! ${fmtT(S.par * 0.8)} for 3 stars`, 'good'); kidSay('idle');
 }
 
 async function startFree(street, urgeOn, car) {
@@ -403,8 +423,8 @@ async function startFree(street, urgeOn, car) {
   Object.assign(P, { engine: 100, tires: 100, body: 100, speed: 0, vx: 0, vz: 0, x: p.x - p.dz * off, z: p.z + p.dx * off, ang: Math.atan2(p.dx, p.dz) });
   traffic.clear(); for (const c of cash) scene.remove(c); cash = []; resetClocks(); drawRoute();
   buildPlayer(); world.update(P.x, P.z, P.x, P.z);
-  $('menu').style.display = 'none'; S.mode = 'drive'; $('carname').textContent = ride().name;
-  toast(`Free roam: ${tw ? tw.n : e.n}. Go explore!`, 'good');
+  $('menu').style.display = 'none'; S.mode = 'drive'; 
+  toast(`${tw ? tw.n : e.n}. ${TOUCH ? 'Tap the map' : 'Press M'} to zoom it out.`, 'good');
 }
 
 // ---------------- modal (shops / garage / end) ----------------
@@ -432,7 +452,7 @@ function openShop(sp) {
       if (b.dataset.a === 'toilet') return useToilet(sp);
       if (b.dataset.a === 'garage') return openGarage(sp);
       if (b.dataset.a === 'repair') { const cost = Math.ceil((300 - P.engine - P.tires - P.body) / 10); profile.money -= cost; P.engine = P.tires = P.body = 100; S.smokeT = 0; S.checkT = 0; saveProfile(); sfx('ding'); toast('Good as new!', 'good'); return openShop(sp); }
-      if (b.dataset.car || b.dataset.use) { const k = b.dataset.car || b.dataset.use; if (b.dataset.car) { if (profile.money < CARS[k].price) return; profile.money -= CARS[k].price; profile.owned.push(k); toast(`New ride: ${CARS[k].name}!`, 'good'); } profile.car = k; S.ride = null; buildPlayer(); $('carname').textContent = ride().name; saveProfile(); return openShop(sp); }
+      if (b.dataset.car || b.dataset.use) { const k = b.dataset.car || b.dataset.use; if (b.dataset.car) { if (profile.money < CARS[k].price) return; profile.money -= CARS[k].price; profile.owned.push(k); toast(`New ride: ${CARS[k].name}!`, 'good'); } profile.car = k; S.ride = null; buildPlayer();  saveProfile(); return openShop(sp); }
       if (b.dataset.buy) {
         const k = b.dataset.buy, it = ITEMS[k]; if (profile.money < it.price) return; profile.money -= it.price; sfx('ding');
         if (k === 'sushi') { S.urge += 25; toast('Why would you do that?!', 'bad'); kidSay('brown'); }
@@ -461,7 +481,7 @@ function openGarage(sp) {
       if (b.dataset.up) { const k = b.dataset.up, cost = UPGRADES[k].cost[profile.upg[k]]; profile.money -= cost; profile.upg[k]++; sfx('ding'); }
       if (b.dataset.car) { const k = b.dataset.car; profile.money -= CARS[k].price; profile.owned.push(k); profile.car = k; S.ride = null; buildPlayer(); toast(`New ride: ${CARS[k].name}!`, 'good'); }
       if (b.dataset.use) { profile.car = b.dataset.use; S.ride = null; buildPlayer(); }
-      $('carname').textContent = ride().name; saveProfile(); openGarage(sp);
+       saveProfile(); openGarage(sp);
     };
   });
 }
@@ -478,7 +498,7 @@ function useToilet(sp) {
 }
 function endTrip(win) {
   S.mode = 'end';
-  const r = world.route(world.dest[S.A].node, world.dest[S.B].node), par = (r?.len || 3000) / 15;
+  const par = S.par;
   let h;
   if (win) {
     const stars = S.t <= par * 0.8 ? 3 : S.t <= par ? 2 : 1, bonus = 60 * stars;
@@ -527,7 +547,7 @@ const releaseAll = () => { for (const k in keys) keys[k] = false; };
 addEventListener('blur', releaseAll); document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
 // ---------------- touch controls (phones/tablets) ----------------
 const HOLD = { left: 'arrowleft', right: 'arrowright', gas: 'arrowup', brake: 'arrowdown', fix: 'f', drift: ' ' };
-const TAP = { honk: 'h', repair: 'g', hold: 'b', i1: '1', i2: '2', i3: '3', i4: '4', i5: '5', map: 'm', reset: 'r', pause: 'p' };
+const TAP = { honk: 'h', repair: 'g', hold: 'b', i1: '1', i2: '2', i3: '3', i4: '4', i5: '5', reset: 'r', pause: 'p' };
 const tapKey = key => { dispatchEvent(new KeyboardEvent('keydown', { key })); dispatchEvent(new KeyboardEvent('keyup', { key })); };
 for (const b of document.querySelectorAll('#touch button')) {
   const k = b.dataset.k;
@@ -546,6 +566,7 @@ function goFullscreen() {
   const el = document.documentElement, rq = el.requestFullscreen || el.webkitRequestFullscreen;
   try { const p = rq && rq.call(el, { navigationUI: 'hide' }); if (p && p.then) p.then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => { })).catch(() => { }); } catch (_) { }
 }
+$('mini').addEventListener('pointerdown', e => { if (TOUCH && S.mode === 'drive') { e.preventDefault(); tapKey('m'); } });
 $('prompt').onclick = () => { if (nearSpecial && S.mode === 'drive') { P.speed = 0; openShop(nearSpecial); } };
 function useItem(k) {
   if (!profile.inv[k]) { toast(`No ${ITEMS[k].name}. Buy some at CSV!`, 'warn'); return; }
@@ -678,7 +699,7 @@ function update(dt) {
   const dist = spd * dt;
   P.tires = Math.max(0, P.tires - dist * (P.offroad ? (spd > 12 ? 0.004 : 0.0015) : 0.00012) / (1 + 0.3 * profile.upg.tires));
   P.engine = Math.max(5, P.engine - dist * 0.00008 * (spd > st.max * 0.9 ? 6 : 1)); // redlining wears the engine
-  if (P.tires < 20 && !S.flatWarned) { S.flatWarned = true; toast(TOUCH ? 'Tires are shredded! Stop and hold 🩹, or get to a repair shop' : 'Tires are shredded! Hold F to patch, or get to a repair shop', 'bad'); }
+  if (P.tires < 20 && !S.flatWarned) { S.flatWarned = true; toast(TOUCH ? 'Tires are shredded! Stop and hold Tape, or get to a repair shop' : 'Tires are shredded! Hold F to patch, or get to a repair shop', 'bad'); }
   if (P.tires > 30) S.flatWarned = false;
   S.breakT -= dt;
   if (S.breakT <= 0 && spd > 8) {
@@ -688,16 +709,16 @@ function update(dt) {
   }
   const worst = Math.min(P.engine, P.tires, P.body);
   if (keys['f'] && spd < 1 && worst < 70) { S.flatHold += dt; if (S.flatHold > 3) { P.engine = Math.max(P.engine, 70); P.tires = Math.max(P.tires, 70); P.body = Math.max(P.body, 70); S.smokeT = 0; S.flatHold = 0; toast('Duct tape fixed it! (70%) Full repairs at gas stations.', 'good'); sfx('ding'); } } else S.flatHold = 0;
-  if (worst < 40 && !S.lowWarned) { S.lowWarned = true; bigAlert('Car is hurting!', TOUCH ? 'Stop and HOLD 🩹 to duct-tape it (free), or tap 🔧 for the nearest repair shop.' : 'Stop and HOLD F to duct-tape it (free), or press G for the nearest repair shop.', true); }
+  if (worst < 40 && !S.lowWarned) { S.lowWarned = true; bigAlert('Car is hurting!', TOUCH ? 'Stop, then hold the Tape button.' : 'Stop, then hold F to tape it. G finds a shop.', true, 'fix'); }
   if (worst > 60) S.lowWarned = false;
-  $('fixhint').textContent = worst < 70 ? (S.flatHold > 0 ? `Taping… ${Math.ceil(3 - S.flatHold)}` : (TOUCH ? 'Stop + hold 🩹 · 🔧 repair shop' : 'Stop + hold F: duct tape · G: repair shop')) : '';
+  $('fixhint').textContent = worst < 69 ? (S.flatHold > 0 ? `Taping… ${Math.ceil(3 - S.flatHold)}` : (TOUCH ? '' : 'Stop + hold F: duct tape · G: repair shop')) : '';
   S.smokeT -= dt; S.checkT -= dt; S.coffeeT -= dt; S.shinyT = (S.shinyT || 0) - dt; S.cheerT = (S.cheerT || 0) - dt; S.fiberT -= dt; S.stopT -= dt; S.comboT -= dt;
   // --- urge (poop meter)
   let rate = S.urgeRate * S.rateMult * st.seat * (S.fiberT > 0 ? 0.5 : 1);
   if (P.offroad && spd > 4) rate += 0.5;
   if (S.stopT > 0) rate = 0;
   S.urge = clamp(S.urge + rate * dt, 0, 100);
-  if (S.urge >= 40 && !S.warned40) { S.warned40 = true; bigAlert('Uh oh…', 'That burrito is waking up. Watch the Urge meter (top right).', true); sfx('rumble'); }
+  if (S.urge >= 40 && !S.warned40) { S.warned40 = true; bigAlert('Uh oh…', 'The burrito is waking up. Watch the urge meter.', true); sfx('rumble'); }
   if (S.urge >= 60 && (S.phase === 'trip' || S.phase === 'repair')) codeBrown();
   if (S.phase === 'brown') { S.growlT = (S.growlT || 0) - dt; if (S.growlT <= 0) { S.growlT = 9; sfx('rumble'); } }
   if (S.urge >= 100 && !S.accident) { if (S.free) { S.accident = true; S.urge = 0; bigAlert('Oops.', 'Code Brown happened. The kids will never forget this.'); backToTrip(); } else { endTrip(false); return; } }
@@ -788,36 +809,63 @@ function render(dt) {
 const smoke = []; const smokeMat = new THREE.MeshBasicMaterial({ color: 0x555555, transparent: true, opacity: 0.5, depthWrite: false }); const smokeGeo = new THREE.SphereGeometry(0.6, 6, 5);
 function puff() { const m = new THREE.Mesh(smokeGeo, smokeMat.clone()); m.position.set(P.x + P.fx * 2.2, P.y + 1.4, P.z + P.fz * 2.2); scene.add(m); smoke.push({ mesh: m, t: 0 }); }
 
-function layout() { // alerts, mirror and (on phones) the street sign sit just under the cards above them, however tall those are
-  const cl = document.body.classList, b = $('goal').getBoundingClientRect().bottom + 6, m = $('mirror').style, st = $('street');
-  if (!cl.contains('compact')) { st.style.top = m.left = ''; $('toasts').style.top = b + 4 + 'px'; m.top = (S.urgeOn ? $('urge').getBoundingClientRect().bottom + 8 : 12) + 'px'; }
+function layout() { // messages and mirror sit just under the cards above them, however tall those are
+  const cl = document.body.classList, b = Math.max(S.goal ? $('goal').getBoundingClientRect().bottom : 0, 6) + 6, m = $('mirror').style; let msg = b + 2;
+  if (!cl.contains('compact')) { m.left = ''; m.top = (S.urgeOn ? $('urge').getBoundingClientRect().bottom + 8 : 12) + 'px'; }
   else {
-    const sb = b + st.offsetHeight + 6, up = cl.contains('portrait'), mt = up ? sb : $('mini').getBoundingClientRect().bottom + 6; st.style.top = b + 'px'; m.top = mt + 'px';
-    $('toasts').style.top = (up && mirror.shown ? sb + 56 : sb) + 'px'; $('kids').style.top = mt + (mirror.shown ? 54 : 0) + 'px';
+    const up = cl.contains('portrait'), mt = up ? Math.max(b, $('stats').getBoundingClientRect().bottom + 6) : $('mini').getBoundingClientRect().bottom + 6; m.top = mt + 'px';
+    if (up) msg = mt + (mirror.shown ? 54 : 0); else $('kids').style.top = mt + (mirror.shown ? 54 : 0) + 'px';
   }
+  $('toasts').style.top = $('bigalert').style.top = msg + 'px';
   // red frame while somebody angry is right behind you
   let mad = false; for (const c of traffic.cars) if (c.state === 'rage') { const dx = c.x - P.x, dz = c.z - P.z; if (dx * P.fx + dz * P.fz < 0 && dx * dx + dz * dz < 4900) mad = true; } $('mirror').classList.toggle('mad', mad);
 }
 function hud() {
-  layout();
-  $('time').textContent = fmtT(S.t); $('money').textContent = '$' + profile.money;
+  document.body.classList.toggle('inmenu', S.mode === 'menu'); if (S.mode === 'menu') return;
+  timeToBeat(); $('money').textContent = '$' + profile.money;
   $('spd').firstChild.nodeValue = Math.round(Math.abs(P.speed) * MPH);
-  for (const [id, v] of [['hEngine', P.engine], ['hTires', P.tires], ['hBody', P.body]]) { const el = $(id); el.style.width = v + '%'; el.style.background = v > 60 ? '#39d07a' : v > 30 ? '#ffb020' : '#ff3b2f'; }
+  for (const [id, v] of [['hEngine', P.engine], ['hTires', P.tires], ['hBody', P.body]]) { const el = $(id); el.style.width = v + '%'; el.style.background = v > 60 ? '#39d07a' : v > 30 ? '#ffb020' : '#ff3b2f'; el.closest('.bar').hidden = v > 70; }
   $('urge').classList.toggle('brown', S.phase === 'brown'); $('urge').style.display = S.urgeOn ? '' : 'none';
   $('urgefill').style.width = S.urge + '%'; $('urgepct').textContent = Math.round(S.urge) + '%';
   const fx = []; if (S.stopT > 0) fx.push(`Stop-It ${Math.ceil(S.stopT)}s`); if (S.fiberT > 0) fx.push(`Fiber ${Math.ceil(S.fiberT)}s`); if (S.shinyT > 0) fx.push('Shiny'); if (S.cheerT > 0) fx.push('Close calls x2'); if (S.coffeeT > 0) fx.push(`Coffee ${Math.ceil(S.coffeeT)}s`); if (P.offroad) fx.push('Bumpy! Off-road');
   $('urgefx').textContent = fx.join(' · ');
-  if (TOUCH) { $('tc1').textContent = profile.inv.mints || 0; $('tc2').textContent = profile.inv.fiber || 0; $('tc3').textContent = profile.inv.stopit || 0; for (const [id, k] of [['4', 'tape'], ['5', 'pie']]) { $('tc' + id).textContent = profile.inv[k] || 0; $('tb' + id).hidden = !profile.inv[k]; } }
-  $('inv').textContent = `1 Mints ×${profile.inv.mints || 0}  2 Fiber ×${profile.inv.fiber || 0}  3 Stop-It ×${profile.inv.stopit || 0}${profile.inv.tape ? `  4 Tape ×${profile.inv.tape}` : ''}${profile.inv.pie ? `  5 Pie ×${profile.inv.pie}` : ''}`;
-  const brown = S.phase === 'brown'; $('goal').classList.toggle('brown', brown);
-  $('goallbl').textContent = brown ? (S.holdIt ? 'HOLDING IT: race to the finish' : 'CODE BROWN: nearest toilet') : S.phase === 'repair' ? 'Repair shop' : S.free ? 'Free roam' : 'Drive to (B)';
-  $('goalname').textContent = S.goal?.name || (S.free ? 'Explore East Hampton' : '');
-  const remain = S.route ? routeRemaining() : 0; $('goaldist').textContent = S.route ? fmtD(remain) : (S.free ? (TOUCH ? '🗺️ = big map' : 'M = big map') : '');
-  $('turn').textContent = nextTurn();
+  if (TOUCH) touchButtons();
+  else $('inv').textContent = [['[1] Mints', 'mints'], ['[2] Fiber', 'fiber'], ['[3] Stop\u2011It', 'stopit'], ['[4] Tape', 'tape'], ['[5] Pie', 'pie']].filter(([, k]) => profile.inv[k]).map(([n, k]) => `${n}\u00a0×${profile.inv[k]}`.replace(' ', '\u00a0')).join('  ');
+  navCard(); layout();
   const q = world.roadQuery(P.x, P.z, 30);
   const onRd = q && q.d < q.e.w / 2 + 3, T = S.trail, nm = T && !(onRd && q.d < q.e.w / 2) ? T.n || (T.k === 'track' ? 'Railroad tracks' : 'Woods trail') : onRd ? q.e.n || (q.e.c === 'service' ? 'Private drive / lot' : 'Unnamed road') : world.paved(P.x, P.z) ? 'Driveway / parking lot' : 'Off-road!', sub = T && !(onRd && q.d < q.e.w / 2) ? TRAIL_KIND[T.k] : onRd ? [q.e.r, q.e.s && `limit ${q.e.s} mph`].filter(Boolean).join(' · ') : '', el = $('street');
   if (el.dataset.k !== nm + sub) { if (el.dataset.n !== nm) { el.classList.remove('new'); void el.offsetWidth; el.classList.add('new'); } el.dataset.k = nm + sub; el.dataset.n = nm; el.textContent = nm; if (sub) { const s = document.createElement('small'); s.textContent = sub; el.append(s); } el.classList.toggle('off', nm === 'Off-road!'); }
   $('vignette').style.boxShadow = S.urge > 75 ? `inset 0 0 ${60 + 80 * Math.sin(S.t * 6) ** 2}px ${20 + (S.urge - 75)}px rgba(110,60,15,.75)` : 'none';
+}
+// one direction card: arrow, distance to the next turn, its road, then where the trip is heading
+const ARROW = { left: 'M40 44V24a8 8 0 0 0-8-8H14M22 6 11 16l11 10', right: 'M8 44V24a8 8 0 0 1 8-8h18M26 6l11 10-11 10', up: 'M24 44V8M12 19 24 7l12 12' };
+function navCard() {
+  const brown = S.phase === 'brown', g = S.goal, el = $('goal'); el.hidden = !g; el.classList.toggle('brown', brown); if (!g) return;
+  const n = nextTurn(), left = S.route ? fmtD(routeRemaining()) : '', name = g.name.replace(/ \((holding it!|toilet!|repairs)\)$/, '');
+  $('navarrow').setAttribute('d', ARROW[n?.dir || 'up']);
+  $('navdist').textContent = !n || n.last ? left : fmtD(n.d); $('navroad').textContent = n ? n.road : name;
+  $('navto').textContent = (brown ? (S.holdIt ? 'Holding it! ' : 'Toilet: ') : S.phase === 'repair' ? 'Repairs: ' : 'To ') + name + (n && !n.last ? ' · ' + left : '');
+}
+// countdown for the star level you can still get; the end screen uses the same two limits
+function timeToBeat() {
+  $('beat').hidden = S.free; if (S.free) return;
+  const lim = S.t <= S.par * 0.8 ? S.par * 0.8 : S.t <= S.par ? S.par : 0, stars = lim ? (lim < S.par ? 3 : 2) : 1, left = Math.ceil(lim - S.t);
+  if (S.mode === 'drive' && stars < S.stars) { S.stars = stars; toast(stars === 2 ? `3-star time is gone. ${fmtT(left)} left for 2 stars` : '2-star time is gone. Just get there!', 'warn'); }
+  $('beatstars').textContent = '★'.repeat(stars) + '☆'.repeat(3 - stars); $('time').textContent = fmtT(lim ? left : S.t); $('beatlbl').textContent = lim ? 'left' : 'so far';
+  $('beat').classList.toggle('hurry', !!lim && left < 15);
+}
+// phone buttons: Honk and Pause always; the others only while they do something. They linger a moment so they don't blink in and out.
+const ACT = {}; let still = 0;
+function touchButtons() {
+  const t = performance.now(), inv = profile.inv, worst = Math.min(P.engine, P.tires, P.body), snack = S.urgeOn && S.urge > 30, mad = traffic.cars.some(c => c.state === 'rage' && Math.hypot(c.x - P.x, c.z - P.z) < 80);
+  if (Math.abs(P.speed) > 1 || S.mode !== 'drive') still = t;
+  const stuck = t - still > 2000;
+  // most useful first: at most 8 fit in one row
+  const on = { honk: true, pause: true, hold: S.phase === 'brown' && !S.free, fix: worst < 69, reset: P.offroad || stuck, i5: inv.pie && mad, i4: inv.tape && worst < 69, i3: inv.stopit && snack && S.stopT <= 0, i1: inv.mints && snack, i2: inv.fiber && snack && S.fiberT <= 0, repair: S.phase === 'repair' || worst < 69 && S.phase === 'trip' };
+  const need = MSG.ask || (worst < 40 && on.fix ? 'fix' : stuck && keys.arrowup ? 'reset' : on.i5 ? 'i5' : ''); let n = 0;
+  for (const k in on) { if (on[k]) ACT[k] = t; const b = $('touch').querySelector(`[data-k=${k}]`), show = t - (ACT[k] ?? -1e9) < (k === 'hold' || k[0] === 'i' ? 1 : 1500) && n < 8; if (show) n++; b.hidden = !show; b.classList.toggle('glow', k === need); }
+  for (const [i, k] of [[1, 'mints'], [2, 'fiber'], [3, 'stopit'], [4, 'tape'], [5, 'pie']]) $('tc' + i).textContent = `${{ mints: 'Mints', fiber: 'Fiber', stopit: 'Stop', tape: 'Mega', pie: 'Pie' }[k]} ${inv[k] || 0}`;
+  $('fixlbl').textContent = S.flatHold > 0 ? `Tape ${Math.ceil(3 - S.flatHold)}` : 'Tape'; $('shoplbl').textContent = S.phase === 'repair' ? 'GPS off' : 'Shop';
 }
 function routeRemaining() {
   const pts = S.route.pts; let bi = 0, bd = Infinity;
@@ -857,7 +905,6 @@ function minimap() {
   if (S.goal) { let [x, y] = tf(S.goal.x, S.goal.z); const dx = x - W / 2, dy = y - W / 2, m = Math.max(Math.abs(dx), Math.abs(dy)) / (W / 2 - 14); if (m > 1) { x = W / 2 + dx / m; y = W / 2 + dy / m; } mm.fillStyle = S.phase === 'brown' ? '#ffb020' : '#39d07a'; mm.beginPath(); mm.arc(x, y, 11, 0, 7); mm.fill(); mm.fillStyle = '#000'; mm.font = '900 14px Nunito'; mm.textAlign = 'center'; mm.fillText(S.phase === 'brown' ? 'WC' : 'B', x, y + 5); }
   // player
   mm.fillStyle = '#35e0ff'; mm.beginPath(); mm.moveTo(W / 2, W / 2 + 70 - 12); mm.lineTo(W / 2 - 8, W / 2 + 70 + 9); mm.lineTo(W / 2 + 8, W / 2 + 70 + 9); mm.fill();
-  $('minicap').textContent = `C = shop · FIX = repairs · WC = toilet${TOUCH ? '' : ' · M = zoom'}`;
 }
 
 // ---------------- auto quality: while a slow machine stays under ~28 fps, take one step down every 4 s: sharpness, shadows, simple surfaces, softer still ----------------
