@@ -219,6 +219,20 @@ body.touch.portrait .row3{grid-template-columns:1fr 1fr}body.touch.portrait .row
   <label id="carsLbl">Vehicle</label><div id="cars" role="radiogroup" aria-labelledby="carsLbl"></div>
   <details class="fold"><summary>🎮 How to play</summary>
   <p class="touchhelp">◀ ▶ steer on the left, GAS and BRAKE on the right. Other buttons show up when you need them, and the one you need most turns yellow. <b>Tap the map</b> to zoom it: C = shop, FIX = repairs, WC = toilet. Tap the yellow box to use a toilet or shop. <b>Turn your phone sideways</b> for the best view.</p>
+  <div class="keys">
+    <kbd>W A S D / Arrows</kbd><span>Drive and steer</span>
+    <kbd>Space</kbd><span>Handbrake (drift)</span>
+    <kbd>H</kbd><span>Honk: cars may move over… or get mad</span>
+    <kbd>E</kbd><span>Use toilet, shop, or garage when stopped at a glowing ring</span>
+    <kbd>1 2 3 4 5</kbd><span>Use items (mints, fiber bar, Stop-It, Mega Tape, Peace Pie)</span>
+    <kbd>F</kbd><span>Stop and hold to duct-tape the car (free, up to 70%)</span>
+    <kbd>G</kbd><span>GPS to the nearest repair shop (gas station)</span>
+    <kbd>B</kbd><span>During Code Brown: skip the toilet and race to the destination (press again for the toilet)</span>
+    <kbd>J / K</kbd><span>Fistfight: punch / hold to block</span>
+    <kbd>M</kbd><span>Zoom the minimap out (great for exploring)</span>
+    <kbd>C</kbd><span>Camera</span> <kbd>V</kbd><span>Rear-view mirror on/off</span> <kbd>R</kbd><span>Back onto the road</span> <kbd>N</kbd><span>Sound on/off</span> <kbd>P</kbd><span>Pause</span>
+    <kbd>Map</kbd><span>C = shop, FIX = repairs, WC = toilet, B = destination</span>
+  </div>
   </details>
   <details class="fold" id="anywhere"><summary>🌎 Play anywhere: type two real addresses</summary>
     <label for="fromIn">A: Start address</label><input id="fromIn" class="addr" placeholder="e.g. 20 Main St, East Hampton, CT" autocomplete="street-address">
@@ -226,6 +240,7 @@ body.touch.portrait .row3{grid-template-columns:1fr 1fr}body.touch.portrait .row
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px"><button id="buildGo" type="button">Build this map</button><button id="homeGo" type="button" hidden>Back to East Hampton</button></div>
     <p style="font-size:13px;opacity:.75;margin:6px 0 0">Up to 5.5 miles apart. Building takes about 20 to 60 seconds.</p>
   </details>
+  <p style="font-size:13px;opacity:.7;margin-top:12px">Map data © OpenStreetMap contributors and Overture Maps Foundation. Roads, buildings, trees and hills from the CT GIS Office, NOAA and USGS lidar surveys. Aerial photos: USDA NAIP via USGS The National Map. Cars by Kenney (CC0); kart, e-bike, bus and motorhome made for this game. Store names are parodies.</p>
  </div>
  <div class="gorow"><button id="go">Start the trip</button><div id="trip" aria-live="polite"></div></div>
 </div></div>
