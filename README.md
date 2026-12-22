@@ -26,7 +26,7 @@ python3 -m http.server 8000
 ## Credits
 
 - Map data © OpenStreetMap contributors (ODbL) and Overture Maps Foundation
-- Elevation: USGS 3DEP lidar and AWS Terrain Tiles
+- Elevation: Connecticut 2023 statewide lidar (CT GIS Office / NOAA), USGS 3DEP lidar and AWS Terrain Tiles
 - Address search: Nominatim and Photon
 - Cars: Kenney Car Kit (CC0)
 - Built with three.js and Rapier

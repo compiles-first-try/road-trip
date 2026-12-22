@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { CLASS_SPEED, roundRect } from './world.js';
+import { glossy } from './gfx.js';
 
 // ---------- real 3D car models (Kenney Car Kit, CC0) ----------
 // Each model is stretched to the real size of that kind of vehicle; its body paint is swapped per car.
@@ -42,7 +43,7 @@ export function hasModel(n) { return !!MODELS[n]; }
 function modelMesh(name, color, len, width, height) {
   const M = MODELS[name], g = new THREE.Group(), m = M.root.clone(true);
   const map = color != null ? paintedTexture(name, color) : null; let bodyMat = null;
-  m.traverse(o => { if (!o.isMesh) return; o.material = o.material.clone(); if (map) o.material.map = map; o.material.roughness = 0.55; o.material.metalness = 0.1; if (o.name.includes('body')) bodyMat = o.material; o.castShadow = true; });
+  m.traverse(o => { if (!o.isMesh) return; o.material = o.material.clone(); o.material.userData = {}; glossy(o.material); if (map) o.material.map = map; o.material.roughness = 0.55; o.material.metalness = 0.1; if (o.name.includes('body')) bodyMat = o.material; o.castShadow = true; });
   m.scale.set(width / M.size.x, height / M.size.y, len / M.size.z);
   g.add(m); g.userData.bodyMat = bodyMat || m.children[0]?.material; g.userData.model = name;
   if (!g.userData.bodyMat.emissive) g.userData.bodyMat.emissive = new THREE.Color(0);

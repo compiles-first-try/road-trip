@@ -1,5 +1,6 @@
 // Road Trip: East Hampton — game loop, player car, poop meter, shops, HUD.
 import * as THREE from 'three';
+import { skyMaterial, uT, SUN_DIR, HORIZON, setSimple } from './gfx.js';
 import { World, SPECIAL } from './world.js';
 import { Traffic, makeCarMesh, pointAhead, carCircles, loadCarModels, hasModel, CAR_MODELS } from './traffic.js';
 import { Encounter } from './encounter.js';
@@ -59,19 +60,12 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure
 const SHADOWS = !TOUCH && !/[?&]shadows=off/.test(location.search);
 if (SHADOWS) { renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; }
 // sky: gradient dome that follows the camera; fog fades distant hills into the horizon colour
-const HORIZON = 0xc4d8e6;
 const scene = new THREE.Scene(); scene.background = new THREE.Color(HORIZON);
 scene.fog = new THREE.Fog(HORIZON, TOUCH ? 300 : 450, TOUCH ? 2600 : 4800);
 const camera = new THREE.PerspectiveCamera(62, 1, 0.5, 9000);
-const sky = new THREE.Mesh(new THREE.SphereGeometry(8000, 32, 16), new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false, fog: false,
-  uniforms: { top: { value: new THREE.Color(0x3f78c4) }, hor: { value: new THREE.Color(HORIZON) } },
-  vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-  fragmentShader: 'uniform vec3 top; uniform vec3 hor; varying vec3 vP; void main(){ float t = pow(clamp(vP.y,0.0,1.0),0.55); gl_FragColor = vec4(mix(hor, top, t), 1.0); }',
-})); sky.renderOrder = -1; sky.frustumCulled = false; scene.add(sky);
+const sky = new THREE.Mesh(new THREE.SphereGeometry(8000, 32, 16), skyMaterial()); sky.renderOrder = 9; /* drawn last, only where nothing covers it */ sky.frustumCulled = false; scene.add(sky);
 // lighting: low hemisphere fill + strong low-angle sun so slopes read as light and shade
 scene.add(new THREE.HemisphereLight(0xdbe9ff, 0x50603a, 0.95));
-const SUN_DIR = new THREE.Vector3(-0.55, 0.62, 0.56).normalize(); // afternoon sun from the south-west, ~38 degrees up
 const sun = new THREE.DirectionalLight(0xfff0d8, 2.7); sun.position.copy(SUN_DIR).multiplyScalar(400); scene.add(sun); scene.add(sun.target);
 if (SHADOWS) { sun.castShadow = true; const sc = sun.shadow.camera; sun.shadow.mapSize.set(2048, 2048); sc.left = sc.bottom = -90; sc.right = sc.top = 90; sc.near = 10; sc.far = 900; sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6; }
 function resize() {
@@ -538,7 +532,7 @@ function update(dt) {
   S.steer += clamp(steerIn - S.steer, -dt * (steerIn ? 16 : 22), dt * (steerIn ? 16 : 22)); const steer = S.steer;
   // --- road / surface
   const q = world.roadQuery(P.x, P.z, 30);
-  P.offroad = !q || q.d > q.e.w / 2 + 1.2 || q.e.c === 'track';
+  P.offroad = (!q || q.d > q.e.w / 2 + 1.2 || q.e.c === 'track') && !world.paved(P.x, P.z);
   const water = world.inWater(P.x, P.z);
   let eff = st.max * (0.45 + 0.55 * P.engine / 100) * (0.72 + 0.28 * Math.min(1, P.tires / 40)) * (S.checkT > 0 ? 0.7 : 1) * (S.coffeeT > 0 ? 1.15 : 1);
   if (P.offroad) eff *= 0.55 + 0.05 * profile.upg.tires;
@@ -730,6 +724,7 @@ function render(dt) {
   // sun + its shadow box follow the car (snapped to 4 m so shadows don't shimmer)
   const sx = Math.round(P.x / 4) * 4, sz = Math.round(P.z / 4) * 4, sy = py;
   sun.target.position.set(sx, sy, sz); sun.position.set(sx + SUN_DIR.x * 400, sy + SUN_DIR.y * 400, sz + SUN_DIR.z * 400);
+  uT.value = performance.now() / 1000;
   renderer.render(scene, camera);
 }
 const smoke = []; const smokeMat = new THREE.MeshBasicMaterial({ color: 0x555555, transparent: true, opacity: 0.5, depthWrite: false }); const smokeGeo = new THREE.SphereGeometry(0.6, 6, 5);
@@ -751,7 +746,8 @@ function hud() {
   const remain = S.route ? routeRemaining() : 0; $('goaldist').textContent = S.route ? fmtD(remain) : (S.free ? 'M = big map' : '');
   $('turn').textContent = nextTurn();
   const q = world.roadQuery(P.x, P.z, 30);
-  $('street').textContent = q && q.d < q.e.w / 2 + 3 ? [q.e.n || 'Unnamed road', q.e.r].filter(Boolean).join(' · ') + (q.e.s ? ` · limit ${q.e.s} mph` : '') : 'Off-road!';
+  const onRd = q && q.d < q.e.w / 2 + 3, nm = onRd ? q.e.n || (q.e.c === 'service' ? 'Private drive / lot' : 'Unnamed road') : world.paved(P.x, P.z) ? 'Driveway / parking lot' : 'Off-road!', sub = onRd ? [q.e.r, q.e.s && `limit ${q.e.s} mph`].filter(Boolean).join(' · ') : '', el = $('street');
+  if (el.dataset.k !== nm + sub) { if (el.dataset.n !== nm) { el.classList.remove('new'); void el.offsetWidth; el.classList.add('new'); } el.dataset.k = nm + sub; el.dataset.n = nm; el.textContent = nm; if (sub) { const s = document.createElement('small'); s.textContent = sub; el.append(s); } el.classList.toggle('off', nm === 'Off-road!'); }
   $('vignette').style.boxShadow = S.urge > 75 ? `inset 0 0 ${60 + 80 * Math.sin(S.t * 6) ** 2}px ${20 + (S.urge - 75)}px rgba(110,60,15,.75)` : 'none';
 }
 function routeRemaining() {
@@ -793,16 +789,21 @@ function minimap() {
   $('minicap').textContent = `Map chunks in memory: ${world.stats.loaded} (blue squares) · ${world.stats.buildings} buildings · ${world.stats.loadsTotal} loaded / ${world.stats.unloadsTotal} dropped so far`;
 }
 
-// ---------------- auto quality: if a slow machine stays under ~28 fps, drop sharpness, then shadows ----------------
+// ---------------- auto quality: while a slow machine stays under ~28 fps, take one step down every 4 s: sharpness, shadows, simple surfaces, softer still ----------------
 const AQ = { t: 0, sum: 0, n: 0, lvl: 0 };
+const recompile = () => scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => m.needsUpdate = true); });
+const AQ_STEPS = [
+  () => renderer.getPixelRatio() > 1 && (renderer.setPixelRatio(1), resize(), true),
+  () => renderer.shadowMap.enabled && (renderer.shadowMap.enabled = false, sun.castShadow = false, recompile(), true),
+  () => { setSimple(); recompile(); return true; },
+  () => { renderer.setPixelRatio(renderer.getPixelRatio() * 0.75); resize(); return true; },
+];
 function autoQuality(raw) {
-  if (raw > 0.5 || AQ.lvl >= 2) return; AQ.sum += raw; AQ.n++; AQ.t += raw; if (AQ.t < 4) return;
+  if (raw > 0.5 || AQ.lvl >= AQ_STEPS.length) return; AQ.sum += raw; AQ.n++; AQ.t += raw; if (AQ.t < 4) return;
   const avg = AQ.sum / AQ.n; AQ.t = AQ.sum = AQ.n = 0; if (avg < 0.036) return;
-  AQ.lvl++;
-  if (AQ.lvl === 1 && renderer.getPixelRatio() > 1) { renderer.setPixelRatio(1); resize(); }
-  else if (renderer.shadowMap.enabled) { AQ.lvl = 2; renderer.shadowMap.enabled = false; sun.castShadow = false; scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => m.needsUpdate = true); }); }
-  else AQ.lvl = 2;
+  while (AQ.lvl < AQ_STEPS.length && !AQ_STEPS[AQ.lvl++]());
 }
+if (/[?&]look=simple/.test(location.search)) setSimple();
 
 // ---------------- loop ----------------
 let last = performance.now();
@@ -836,7 +837,7 @@ const QS = new URLSearchParams(location.search), LIVE = QS.get('from') && QS.get
   $('loadbytes').textContent = 'Loading physics engine…';
   if (await loadRapier()) PHYS = new Physics(world);
   buildMarkers();
-  window.__rr = { S, P, world, traffic, profile: () => profile, get phys() { return PHYS; } };
+  window.__rr = { renderer, S, P, world, traffic, profile: () => profile, get phys() { return PHYS; } };
   const A = world.dest[0]; P.x = A.x; P.z = A.z; S.goal = { name: '', x: A.x, z: A.z };
   buildPlayer(); world.update(P.x, P.z, P.x, P.z);
   $('loading').style.display = 'none';
